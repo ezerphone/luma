@@ -98,6 +98,7 @@ object Assistant {
         "parking_save", "parking_find", "joke")
     private val REPEAT = listOf("תחזור על זה", "תחזור שוב", "תגיד שוב", "מה אמרת", "תחזור על התשובה").map { IntentEngine.n(it) }
     @Volatile private var last = ""   // התשובה האחרונה ("תחזור על זה")
+    private val PLAY_VERBS = listOf("תנגן", "תפעיל", "תשים", "שים", "תשמיע").map { IntentEngine.n(it) }.toSet()
     private val OPEN_VERBS = listOf("תפתח", "תפתחי", "פתח", "פתחי", "לפתוח", "תיכנס", "תכנס", "כנס", "היכנס", "להיכנס", "תפעיל", "הפעל", "תריץ", "תקפיץ")
         .map { IntentEngine.n(it) }.toSet()
 
@@ -120,13 +121,18 @@ object Assistant {
     private val FREE_WHEN_LOCKED = setOf("time_query", "date_query", "world_time", "date_calc", "holiday_when", "hebrew_date_when",
         "years_since", "zmanim", "parasha", "rosh_chodesh", "omer", "molad", "vat", "calc", "convert_units", "repeat", "random",
         "cancel", "greeting", "thanks", "help", "how_are_you", "goodbye", "name_ask_assistant", "compliment", "feeling",
-        "cheer_up", "complaint", "media_pause", "media_play", "media_next", "media_prev", "play_song", "now_playing", "sleep_timer")
+        "cheer_up", "complaint", "media_pause", "media_play", "media_next", "media_prev", "play_song", "now_playing", "sleep_timer",
+        "flashlight_on", "flashlight_off")   // פנס — גם במסך נעול, בלי קוד
 
     fun needsUnlock(c: Context, said: String): Boolean {
         if (pendingAnswer(said) != null) return true   // אישור ביטול תזכורת — פעולה במכשיר
         if (REPEAT.any { IntentEngine.n(said).contains(it) }) return false
         if (isHotwordOff(said)) return true
         if (Extras.isMath(said) && Extras.calc(said) != null) return false
+        return needsUnlockInner(c, Phrases.rewrite(said))
+    }
+
+    private fun needsUnlockInner(c: Context, said: String): Boolean {
         val r = engine(c).classify(said)
         val first = IntentEngine.n(said).split(' ').firstOrNull { it !in IntentEngine.FILLER }
         if (r.label == "open_app" || (first in OPEN_VERBS && r.prob < 0.35f)) {
@@ -145,16 +151,22 @@ object Assistant {
         return r
     }
 
-    private fun handleInner(c: Context, said: String): Reply {
-        if (pending != null) confirmCancel(c, said)?.let { return it }   // תשובה ל"לבטל את תזכורת…? כן / לא"
-        hotwordOff(c, said)?.let { return it }
-        if (Extras.isMath(said)) Extras.calc(said)?.let { return it }   // "כמה זה 15 כפול 4"
+    private fun handleInner(c: Context, raw: String): Reply {
+        if (pending != null) confirmCancel(c, raw)?.let { return it }   // תשובה ל"לבטל את תזכורת…? כן / לא"
+        hotwordOff(c, raw)?.let { return it }
+        if (Extras.isMath(raw)) Extras.calc(raw)?.let { return it }   // "כמה זה 15 כפול 4"
+        val said = Phrases.rewrite(raw)   // ניסוחים נוספים ("שים שיר", "תדליקי פנס") → הניסוח שעזר מכיר
         val r = engine(c).classify(said)
         val first = IntentEngine.n(said).split(' ').firstOrNull { it !in IntentEngine.FILLER }
         if (r.label == "open_app" || (first in OPEN_VERBS && r.prob < 0.35f)) {
             val u = slots.parse("open_app", r.prob, said)
             findApp(c, u.text)?.let { (label, i) -> return Reply("פותח את $label", then = { c.startActivity(i) }) }
             if (r.label == "open_app" && r.prob >= 0.35f) return Reply("לא מצאתי אפליקציה בשם ${u.text ?: ""}")
+        }
+        // ניגון בניסוח שעזר פחות בטוח בו ("תנגן את X", "תפעיל לי את X" כשאין אפליקציה כזו): אם הניחוש הוא שיר — מנגנים
+        if (r.prob < 0.35f && (first == IntentEngine.n("תנגן") || r.label == "play_song" || (r.second == "play_song" && first in PLAY_VERBS))) {
+            val u = slots.parse("play_song", r.prob, said)
+            return song(c, u.text, u.artist)
         }
         if (r.label == "other" || r.label in GONE || r.prob < 0.35f) return Reply(Say.NOT_UNDERSTOOD)
         val u = slots.parse(INTERNAL[r.label] ?: r.label, r.prob, said)

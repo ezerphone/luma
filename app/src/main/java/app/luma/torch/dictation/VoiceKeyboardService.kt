@@ -45,6 +45,8 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
     private var eatable = 0          // רווחים שלפני הסמן, שסימן פיסוק בתחילת ההכתבה צריך להסיר
     private var eaten = false        // כבר הוסרו בהכתבה הנוכחית
     private var freshSegment = false // אחרי מחיקה בזמן הקלטה: מחשבים את הרווח מחדש בטקסט הבא
+    private var composing = false    // יש כרגע טקסט בהרכבה שהמקלדת הזו כתבה
+    private var ownEdit = false      // השינוי בשדה בא מהמקלדת עצמה (לא מעריכה של המשתמש)
     private var hotHeld = false
     private var autoStart = false    // פתיחת המקלדת מתחילה להקשיב מיד; אם המודל עוד נטען, ממתינים לו
 
@@ -68,6 +70,7 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
         if (engine.isListening) {
             // מקבעים את מה שהוכתב עד עכשיו, כדי שהמחיקה תפעל על טקסט אמיתי ולא על טקסט בהרכבה,
             // ומאפסים את התמלול כדי שההשערה הבאה לא תחזיר את מה שנמחק
+            composing = false
             currentInputConnection?.finishComposingText()
             engine.resetTranscript()
             freshSegment = true
@@ -223,6 +226,23 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
         // בכוונה לא משחררים את המודל מהזיכרון כאן
     }
 
+    // עריכה של המשתמש בזמן הקלטה שלא דרך כפתור המחיקה של המקלדת (מחיקה/ניקוי מתוך האפליקציה, הזזת הסמן):
+    // אם הטקסט שבהרכבה נעלם או שהסמן זז ממנו — מה שכבר הוכתב ננעל ומתחילים תמלול חדש,
+    // כדי שההשערה הבאה לא תחזיר את מה שנמחק
+    override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (ownEdit) { ownEdit = false; return }
+        if (!engine.isListening || !composing) return
+        val gone = candidatesStart < 0
+        val moved = !gone && (newSelStart != newSelEnd || newSelEnd != candidatesEnd)
+        if (gone || moved) {
+            composing = false
+            if (moved) currentInputConnection?.finishComposingText()
+            engine.resetTranscript()
+            freshSegment = true
+        }
+    }
+
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
         engine.remove(this)
@@ -274,10 +294,13 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
                     eaten -> " " // ההשערה השתנתה ממילת פיסוק למילה רגילה: מחזירים את הרווח שנמחק
                     else -> prefix
                 }
+                ownEdit = true
                 ic.setComposingText(if (body.isEmpty()) "" else pre + body, 1)
+                composing = body.isNotEmpty()
             }
-            override fun onFinished() { currentInputConnection?.finishComposingText(); render(); main.post { PushToTalk.done(); render() } }
+            override fun onFinished() { composing = false; currentInputConnection?.finishComposingText(); render(); main.post { PushToTalk.done(); render() } }
             override fun onError(message: String) {
+                composing = false
                 currentInputConnection?.finishComposingText(); note = "שגיאת מיקרופון"; render(); main.post { PushToTalk.done() }
             }
         })

@@ -94,7 +94,7 @@ class IntentEngine {
             "תצלצלי", "צלצל", "צלצלי", "לצלצל", "תטלפן", "טלפן", "טלפני", "לטלפן", "תוציא", "שיחה", "שיחת", "טלפון", "תרים", "תעשה", "תפתח", "תחבר",
             "אותי", "לדבר", "עם", "אל", "תשיג", "תביא", "תשים", "תעלה", "על", "הקו", "בטלפון", "בנייד", "לנייד", "לפלאפון", "לטלפון")
         val SONG_WORDS = set("תנגן", "תנגני", "נגן", "תשמיע", "השמע", "תשים", "שים", "תפעיל", "הפעל", "לשמוע", "לנגן", "תוכל", "את", "השיר", "שיר",
-            "משהו", "שירים", "השירים", "מוזיקה", "קצת", "האלבום")
+            "משהו", "שירים", "השירים", "מוזיקה", "קצת", "האלבום", "המוזיקה", "ניגון", "ניגונים", "הניגון", "לי")
 
         private val UNITS = mapOf("אחת" to 1, "אחד" to 1, "שתיים" to 2, "שתים" to 2, "שניים" to 2, "שנים" to 2, "שתי" to 2, "שני" to 2, "שלוש" to 3, "שלושה" to 3,
             "שלושת" to 3, "ארבע" to 4, "ארבעה" to 4, "ארבעת" to 4, "חמש" to 5, "חמישה" to 5, "חמשת" to 5, "שש" to 6, "שישה" to 6, "ששת" to 6, "שבע" to 7,
@@ -360,7 +360,16 @@ class IntentEngine {
             val shel = norm.indexOf(n("של"))
             val artist = if (shel >= 0) orig.drop(shel + 1).filter { n(it) !in FILLER }.joinToString(" ").ifBlank { null } else null
             val head = if (shel >= 0) Tok(orig.take(shel).joinToString(" ")) else this
-            val q = head.remainder(SONG_WORDS).ifBlank { null }
+            // מורידים רק את מילות הבקשה שבתחילת המשפט ("תנגן לי את השיר…") ומילות נימוס בסופו,
+            // כדי ששם השיר יישאר שלם ("אני מאמין" לא יהפוך ל"מאמין")
+            var i = 0
+            while (i < head.norm.size && (head.norm[i] in SONG_WORDS || head.norm[i] in FILLER)) {
+                i++
+                if (head.norm[i - 1] == n("השיר") || head.norm[i - 1] == n("שיר")) break   // אחרי "השיר" מתחיל שם השיר
+            }
+            var j = head.norm.size
+            while (j > i && head.norm[j - 1] in FILLER) j--
+            val q = head.orig.subList(i, j).joinToString(" ").ifBlank { null }
             return q to artist
         }
 
