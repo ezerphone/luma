@@ -45,7 +45,11 @@ object VoiceIme {
     }
 
     // המשתמש כיבה את המקלדת הקולית במפורש
-    fun userOff(c: Context) = DictationPrefs.prefs(c).getBoolean(USER_OFF, false)
+    // המשתמש כיבה את המקלדת: דרך עזרים, או בהגדרות אנדרואיד (הופעלה פעם אחת אוטומטית ועכשיו כבויה)
+    fun userOff(c: Context): Boolean {
+        val p = DictationPrefs.prefs(c)
+        return p.getBoolean(USER_OFF, false) || (p.getBoolean(AUTO_DONE, false) && !isEnabled(c))
+    }
 
     // הפעלה שקטה, בלי לשנות את הבחירה השמורה (להכתבה מכפתור המצלמה, שדורשת שהמקלדת תהיה ברשימה).
     // אם המשתמש כיבה את המקלדת — לא מדליקים אותה מחדש בשקט

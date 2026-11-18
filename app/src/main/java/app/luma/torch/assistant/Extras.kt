@@ -78,6 +78,7 @@ object Extras {
         val t = IntentEngine.Tok(symbols(said))
         val nums = mutableListOf<Double>(); val ops = mutableListOf<Char>()
         var i = 0; var pendingPercent = false
+        var negNext = false   // "מינוס 5 ועוד 3": מינוס לפני מספר (בהתחלה או אחרי פעולה) = מספר שלילי
         while (i < t.norm.size) {
             val w = t.norm[i]
             val dec = w.trimStart('ב', 'ל', 'ו', 'מ').toDoubleOrNull()   // "20 אחוז מ-150"
@@ -85,10 +86,11 @@ object Extras {
             when {
                 num != null -> {
                     if (nums.size > ops.size) { i++; continue } // שני מספרים ברצף — מתעלמים מהשני
-                    nums += num.first; i += num.second; continue
+                    nums += if (negNext) -num.first else num.first; negNext = false; i += num.second; continue
                 }
                 w in PLUS && nums.size > ops.size -> ops += '+'
                 w in MINUS && nums.size > ops.size -> ops += '-'
+                w in MINUS -> negNext = !negNext
                 w in TIMES && nums.size > ops.size -> ops += '*'
                 w in DIV && nums.size > ops.size -> ops += '/'
                 w in PERCENT_OF && nums.size > ops.size -> { ops += '%'; pendingPercent = true }
@@ -156,6 +158,7 @@ object Extras {
         val t = IntentEngine.Tok(said)
         var value: Double? = null
         val units = mutableListOf<Unt>()
+        var firstWord = ""
         var i = 0
         while (i < t.norm.size) {
             val w = t.norm[i]
@@ -165,13 +168,15 @@ object Extras {
                 val x = t.number(i)
                 if (x != null) { value = x.first.toDouble(); i += x.second; continue }
             }
-            unitOf(w)?.let { if (units.none { u -> u.name == it.name }) units += it }
+            unitOf(w)?.let { if (units.none { u -> u.name == it.name }) { units += it; if (units.size == 1) firstWord = w } }
             i++
         }
         val v = value ?: 1.0
         if (units.size < 2) return Assistant.Reply("ממה למה להמיר? למשל: כמה זה 5 מייל בקילומטרים")
-        // בלי מספר ("כמה שעות ביום"): ממירים 1 מהיחידה השנייה לראשונה — "יום אחד = 24 שעות"
-        val (a, b) = if (value == null) units[1] to units[0] else units[0] to units[1]
+        // בלי מספר, כשהיחידה הראשונה ברבים ("כמה שעות ביום", "כמה סנטימטרים במטר"): 1 מהשנייה בראשונה — "יום אחד = 24 שעות".
+        // אחרת ("כמה זה מייל בקילומטרים"): 1 מהראשונה בשנייה
+        val plural = units[0].plural != units[0].name && firstWord == n(units[0].plural)
+        val (a, b) = if (value == null && plural) units[1] to units[0] else units[0] to units[1]
         if (a.kind != b.kind) return Assistant.Reply("אי אפשר להמיר ${a.name} ל${b.name}")
         val r = if (a.kind == "temp") {
             val c = when (a.f) { 0.0 -> v; 1.0 -> (v - 32) * 5 / 9; else -> v - 273.15 }
@@ -284,10 +289,12 @@ object Extras {
         }
     }
 
+    private val TYPE_POLITE by lazy { setOf("בבקשה", "היי", "עזר", "עזרים", "נו", "יאללה", "אפשר", "תוכל", "תוכלי", "לי").map { n(it) }.toSet() }
     fun type(c: Context, said: String): Assistant.Reply {
         // מורידים רק את מילות הפקודה שבהתחלה ("תכתוב", "בבקשה"…) — הטקסט עצמו נכתב בדיוק כמו שנאמר
         val words = said.split(' ').filter { it.isNotBlank() }
-        val start = words.indexOfFirst { n(it) !in SCREEN_WORDS && n(it) !in IntentEngine.FILLER }
+        // רק מילות פקודה ונימוס — לא "אני", "תודה", "כבר" ("תכתוב אני כבר בדרך" נכתב כולו)
+        val start = words.indexOfFirst { n(it) !in SCREEN_WORDS && n(it) !in TYPE_POLITE }
         val text = (if (start < 0) "" else words.drop(start).joinToString(" ")).ifBlank { return Assistant.Reply("מה לכתוב?") }
         return screen("כותב: $text") { s ->
             val f = focused(s)

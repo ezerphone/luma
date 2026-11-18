@@ -60,9 +60,10 @@ object Zmanim {
     // הצום הקרוב (או של היום, אם עוד לא נגמר). יום כיפור ותשעה באב מתחילים בשקיעה של הערב שלפני,
     // שאר הצומות בעלות השחר; כולם נגמרים בצאת הכוכבים. התאריכים כולל הדחיות (HebCal.holiday)
     private val FASTS = listOf("gedalia", "kippur", "tevet10", "esther", "tammuz17", "av9")
-    private fun fast(now: LocalDateTime, cy: City, start: Boolean): String {
+    // only: צום מסוים שנשאל עליו בשמו ("מתי מתחיל תענית אסתר"); אחרת — הקרוב
+    private fun fast(now: LocalDateTime, cy: City, start: Boolean, only: String? = null): String {
         val today = now.toLocalDate()
-        val (key, day) = FASTS.mapNotNull { k ->
+        val (key, day) = FASTS.filter { only == null || it == only }.mapNotNull { k ->
             var d = HebCal.nextHoliday(k, today)
             if (d == today && tzeit(today, cy)?.isBefore(now) == true) d = HebCal.nextHoliday(k, today.plusDays(1))
             d?.let { k to it }
@@ -72,9 +73,14 @@ object Zmanim {
         val diff = java.time.temporal.ChronoUnit.DAYS.between(today, day).toInt()
         val dayText = when (diff) { 0 -> "היום"; 1 -> "מחר"; else -> "ב${day.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale("he"))}" } +
             " (${HebCal.format(day)})"
-        val head = if (diff == 0) name else "הצום הבא: $name, $dayText"
+        val head = if (diff == 0) name else if (only != null) "$name: $dayText" else "הצום הבא: $name, $dayText"
         return if (start) {
-            if (evening) {
+            // תשעה באב שנדחה (חל בשבת): מתחיל במוצאי שבת, בצאת השבת — לא בשקיעה
+            if (key == "av9" && day.minusDays(1).dayOfWeek == DayOfWeek.SATURDAY) {
+                val out = tzeit(day.minusDays(1), cy)
+                val w = if (diff == 0 || (diff == 1 && out?.isBefore(now) == true)) "התחיל" else "מתחיל"
+                "$head — $w במוצאי שבת, בצאת השבת, ב-${hm(out)}"
+            } else if (evening) {
                 val eve = sunset(day.minusDays(1), cy)
                 val w = when {
                     diff == 0 -> "התחיל אתמול"
@@ -83,7 +89,11 @@ object Zmanim {
                     else -> "מתחיל בערב שלפני"
                 }
                 "$head — $w בשקיעה, ב-${hm(eve)}"
-            } else "$head — " + (if (diff == 0) "התחיל" else "מתחיל") + " בעלות השחר, ב-${hm(alot(day, cy))}"
+            } else {
+                // ביום הצום לפני עלות השחר — עוד לא התחיל (מותר לאכול)
+                val dawn = alot(day, cy)
+                "$head — " + (if (diff == 0 && dawn?.isBefore(now) != false) "התחיל" else "מתחיל") + " בעלות השחר, ב-${hm(dawn)}"
+            }
         } else "$head — נגמר בצאת הכוכבים, ב-${hm(tzeit(day, cy))}"
     }
 
@@ -91,16 +101,20 @@ object Zmanim {
         val cy = city(c)
         val now = LocalDateTime.now()
         val d = now.toLocalDate().plusDays(dayOffset.toLong())
-        val which = Assistant.dayWord(dayOffset)
+        // תמיד אומרים על איזה יום התשובה ("מחר, יום שבת 21.11") — שאם השאלה נקלטה לא נכון, ישמעו
+        val which = Assistant.dayWord(dayOffset) + if (dayOffset == 0) "" else
+            (if (dayOffset in 3..6) " (${d.dayOfMonth}.${d.monthValue})" else " (${Assistant.dayName(d)}, ${d.dayOfMonth}.${d.monthValue})")
         val friday = if (now.dayOfWeek == DayOfWeek.FRIDAY && (sunset(now.toLocalDate(), cy)?.isAfter(now) == true)) now.toLocalDate()
                      else now.toLocalDate().with(TemporalAdjusters.next(DayOfWeek.FRIDAY))
         val saturday = if (now.dayOfWeek == DayOfWeek.SATURDAY && (tzeit(now.toLocalDate(), cy)?.isAfter(now) == true)) now.toLocalDate()
                        else now.toLocalDate().with(TemporalAdjusters.next(DayOfWeek.SATURDAY))
+        // צום (הקרוב, או "fast_start:esther" — צום מסוים)
+        if (zman.startsWith("fast_")) return fast(now, cy, zman.startsWith("fast_start"), zman.substringAfter(':', "").ifBlank { null }) + " (לפי ${cy.name}, בערך)"
         val text = when (zman) {
             "sunset" -> "השקיעה $which ב-${hm(sunset(d, cy))}"
             "sunrise" -> "הזריחה $which ב-${hm(sunrise(d, cy))}"
-            "candles" -> "הדלקת נרות ב-${hm(sunset(friday, cy)?.minusMinutes(cy.candles.toLong()))}"
-            "shabbat_end" -> "צאת השבת ב-${hm(tzeit(saturday, cy))}"
+            "candles" -> "הדלקת נרות ${Assistant.dayWord(java.time.temporal.ChronoUnit.DAYS.between(now.toLocalDate(), friday).toInt())} (${friday.dayOfMonth}.${friday.monthValue}) ב-${hm(sunset(friday, cy)?.minusMinutes(cy.candles.toLong()))}"
+            "shabbat_end" -> "צאת השבת ${Assistant.dayWord(java.time.temporal.ChronoUnit.DAYS.between(now.toLocalDate(), saturday).toInt())} (${saturday.dayOfMonth}.${saturday.monthValue}) ב-${hm(tzeit(saturday, cy))}"
             "chatzot" -> "חצות היום $which ב-${hm(hour(d, cy, 6.0))}"
             "chatzot_night" -> "חצות הלילה ב-${hm(hour(d, cy, 6.0)?.plusHours(12))}"
             "dawn" -> "עלות השחר $which ב-${hm(alot(d, cy))}"
@@ -109,7 +123,6 @@ object Zmanim {
             "mincha" -> "מנחה גדולה $which ב-${hm(hour(d, cy, 6.5))}"
             "mincha_ketana" -> "מנחה קטנה $which ב-${hm(hour(d, cy, 9.5))}"
             "plag" -> "פלג המנחה $which ב-${hm(hour(d, cy, 10.75))}"
-            "fast_start", "fast_end" -> fast(now, cy, zman == "fast_start")
             "tzeit" -> "צאת הכוכבים $which ב-${hm(tzeit(d, cy))}"
             "exit" -> if (now.dayOfWeek == DayOfWeek.FRIDAY || now.dayOfWeek == DayOfWeek.SATURDAY) "צאת השבת ב-${hm(tzeit(saturday, cy))}"
                       else "צאת הכוכבים $which ב-${hm(tzeit(d, cy))}"

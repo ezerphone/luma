@@ -54,12 +54,16 @@ object Phrases {
     private val FAST = setOf("צום", "הצום", "תענית", "התענית").map { n(it) }.toSet()
     private val FAST_END = setOf("סוף", "נגמר", "נגמרת", "צאת", "יציאת", "יוצא", "יוצאת", "מסתיים", "מסתיימת", "עד").map { n(it) }.toSet()
     private val FAST_START = setOf("מתחיל", "מתחילה", "תחילת", "נכנס", "נכנסת", "מתחילים").map { n(it) }.toSet()
+    private val FAST_NAMES = setOf("גדליה", "כיפור", "הכיפורים", "כיפורים", "טבת", "בטבת", "אסתר", "תמוז", "בתמוז", "באב").map { n(it) }.toSet()
     private val NEXT = setOf("הבא", "הבאה", "הקרוב", "הקרובה", "יש", "יהיה", "תהיה").map { n(it) }.toSet()
     private val ASK = setOf("מתי", "באיזו", "באיזה", "עד", "זמן", "שעת", "מה", "תגיד", "סוף", "תחילת").map { n(it) }.toSet()
     private val LIGHT = setOf("אור", "האור").map { n(it) }.toSet()
     private val SCREEN = setOf("מסך", "המסך", "במסך", "בהירות", "הבהירות").map { n(it) }.toSet()
     private val MORE = setOf("יותר", "תגביר", "תעלה").map { n(it) }.toSet()
     private val LESS = setOf("פחות", "תוריד", "תנמיך").map { n(it) }.toSet()
+
+    // הניסוח ש-rewrite יוצר לשאלה על שעת צום
+    fun isFastTime(s: String) = s.startsWith("מתי צאת הצום") || s.startsWith("מתי עלות השחר של הצום")
 
     fun rewrite(said: String): String {
         var w = said.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.toMutableList()
@@ -78,8 +82,10 @@ object Phrases {
 
         // שאלה על שעת הצום / התענית ("מתי מתחילה התענית", "עד מתי הצום") → ניסוח שעזר מבין כזמני היום
         if (has(FAST) && first in ASK) {
-            if (has(FAST_END)) return "מתי צאת הצום"
-            if (has(FAST_START)) return "מתי עלות השחר של הצום"
+            // שם הצום נשמר ("מתי מתחיל תענית אסתר" — על תענית אסתר, לא על הצום הקרוב)
+            val names = w.filter { n(it) in FAST_NAMES }.joinToString(" ").let { if (it.isEmpty()) "" else " $it" }
+            if (has(FAST_END)) return "מתי צאת הצום$names"
+            if (has(FAST_START)) return "מתי עלות השחר של הצום$names"
             // "מתי הצום" / "מתי התענית הבאה" (בלי שם של צום) — הצום הקרוב: התאריך ומתי מתחיל
             if (ns.count { it !in IntentEngine.FILLER && it !in FAST && it !in ASK && it !in NEXT } == 0) return "מתי עלות השחר של הצום"
         }

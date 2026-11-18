@@ -19,7 +19,14 @@ object Torch {
     private val h = Handler(Looper.getMainLooper())
     private const val BLINK_MS = 300L
 
-    var timer: Int get() = sp.getInt("t", 0); set(v) = sp.edit().putInt("t", v).apply() // שניות, 0 = כבוי
+    // שניות, 0 = כבוי. שינוי בזמן שהפנס דלוק חל מיד: כיבוי אוטומטי מתוזמן (מעכשיו) או מבוטל
+    var timer: Int get() = sp.getInt("t", 0)
+        set(v) {
+            sp.edit().putInt("t", v).apply()
+            h.removeCallbacks(autoOff)
+            if (on && v > 0) h.postDelayed(autoOff, v * 1000L)
+        }
+    private val autoOff = Runnable { set(false) }
     var timerLast: Int get() = sp.getInt("tl", 300); set(v) = sp.edit().putInt("tl", v).apply()
     var shake: Boolean get() = sp.getBoolean("s", false); set(v) = sp.edit().putBoolean("s", v).apply()
     var sens: Int get() = sp.getInt("sn", 0); set(v) = sp.edit().putInt("sn", v).apply() // רגישות ניעור: 0 נמוכה, 1 בינונית, 2 גבוהה
@@ -74,7 +81,7 @@ object Torch {
         h.removeCallbacksAndMessages(null)
         lastSet = System.currentTimeMillis()
         blink = false; on = v; hw(v)
-        if (v && timer > 0) h.postDelayed({ set(false) }, timer * 1000L)
+        if (v && timer > 0) h.postDelayed(autoOff, timer * 1000L)
         emit()
     }
 

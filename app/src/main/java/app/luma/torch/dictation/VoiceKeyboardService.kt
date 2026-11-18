@@ -47,6 +47,7 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
     private var freshSegment = false // אחרי מחיקה בזמן הקלטה: מחשבים את הרווח מחדש בטקסט הבא
     private var composing = false    // יש כרגע טקסט בהרכבה שהמקלדת הזו כתבה
     private var lastComposed = ""    // הטקסט האחרון שהמקלדת כתבה בהרכבה (לזיהוי עדכון ישן של הסמן)
+    private var composeStart = -1    // איפה מתחילה ההרכבה בשדה (מהעדכון התקין האחרון)
     private var kbSession: SpeechEngine.Session? = null   // ההקלטה של המקלדת (המנוע משותף עם העוזר ו"היי עזר")
     private var lastTextAt = 0L
     // הקלטה בלי טקסט חדש 30 שניות — נעצרת (לא משאירים מיקרופון פתוח סתם)
@@ -249,13 +250,17 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
         val gone = candidatesStart < 0
         var moved = !gone && (newSelStart != newSelEnd || newSelEnd != candidatesEnd)
         // עדכון ישן (מלפני הכתיבה האחרונה שלנו): אם בשדה עדיין מופיע בדיוק מה שכתבנו והסמן בסופו — זו לא עריכה
+        // (בודקים גם את מקום הסמן בפועל — שהקשה במקום אחר עם אותו טקסט לפניו, כמו תחילת שורה, תיחשב הזזה)
         if (moved) {
             val ic = currentInputConnection
             val before = ic?.getTextBeforeCursor(lastComposed.length, 0)?.toString()
-            if (lastComposed.isNotEmpty() && before == lastComposed && ic.getSelectedText(0).isNullOrEmpty()) moved = false
+            val cur = try { ic?.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)?.let { it.startOffset + it.selectionEnd } } catch (_: Exception) { null }
+            val atOurEnd = composeStart < 0 || cur == null || cur == composeStart + lastComposed.length
+            if (lastComposed.isNotEmpty() && before == lastComposed && ic.getSelectedText(0).isNullOrEmpty() && atOurEnd) moved = false
         }
+        if (!gone && !moved) composeStart = candidatesStart
         if (gone || moved) {
-            composing = false
+            composing = false; composeStart = -1
             currentInputConnection?.finishComposingText()
             engine.resetTranscript()
             freshSegment = true
@@ -272,7 +277,10 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
 
     // מתחילים להקשיב ברגע שהמקלדת נפתחת והמודל מוכן (פעם אחת לכל פתיחה)
     private fun tryAutoStart() {
-        if (!autoStart || engine.state() != "ready" || engine.isListening) return
+        if (!autoStart) return
+        // כבר מקשיבים (ההקלטה של המקלדת): ההפעלה האוטומטית בוצעה — לא לפתוח שוב את המיקרופון אחרי הסיום
+        if (engine.owns(kbSession)) { autoStart = false; return }
+        if (engine.state() != "ready" || engine.isListening) return
         autoStart = false
         startListening()
     }
@@ -284,7 +292,8 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
         if (!hasMic()) { openSetup(); return }
         note = null
         when {
-            engine.isListening -> engine.stop()
+            engine.owns(kbSession) && engine.isListening -> engine.stop()
+            engine.isListening -> {}   // העוזר / "היי עזר" מקשיב — לא עוצרים אותו מהמקלדת
             engine.state() == "ready" -> startListening()
             else -> { engine.warm(); render() } // טוען או שגיאה: ניסיון חוזר
         }
@@ -308,6 +317,8 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
                 // "פסיק", "נקודה" וכו' נצמדים למילה שלפניהם: אם לפני הסמן יש רווח (למשל רווח אוטומטי
                 // שהמקלדת הרגילה הוסיפה אחרי מילה), מוחקים אותו כדי שלא יהיה רווח לפני הסימן
                 val attach = body.isNotEmpty() && Punctuation.attachesLeft(body)
+                // המחיקה והכתיבה כפעולה אחת: אחרת מגיע עדכון ביניים (בלי הרכבה) שנראה כמו מחיקה של המשתמש
+                ic.beginBatchEdit()
                 if (attach && eatable > 0 && !eaten) { ic.deleteSurroundingText(eatable, 0); eaten = true }
                 val pre = when {
                     body.isEmpty() || attach -> ""
@@ -316,6 +327,7 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
                 }
                 val out = if (body.isEmpty()) "" else pre + body
                 ic.setComposingText(out, 1)
+                ic.endBatchEdit()
                 lastComposed = out
                 composing = body.isNotEmpty()
             }
@@ -323,30 +335,31 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
             override fun onError(message: String) {
                 kbSession = null; composing = false
                 // "המיקרופון תפוס כרגע" / "הזיהוי נכשל, נסה שוב"
-                currentInputConnection?.finishComposingText(); note = message; render(); main.post { PushToTalk.done() }
+                currentInputConnection?.finishComposingText(); note = message; render(); main.post { PushToTalk.done(); render() }
             }
         }
         val ok = engine.start(session)
         if (ok) { kbSession = session; lastTextAt = System.currentTimeMillis(); main.removeCallbacks(idleStop); main.postDelayed(idleStop, 5_000) }
-        if (!ok) { note = "המודל עדיין נטען"; render() }
+        if (!ok) { note = if (engine.isListening) null else "המודל עדיין נטען"; render() }
     }
 
     // ---------- הכתבה מכפתור המצלמה ----------
     override fun pttStart() {
-        if (password || engine.isListening) return
+        if (password) return
+        if (engine.isListening) { if (!engine.owns(kbSession)) { PushToTalk.done(); render() }; return }
         if (engine.state() == "ready") startListening()
         else { autoStart = true; if (ModelLocator.isInstalled() && hasMic()) engine.warm() }
     }
 
     override fun pttStop() {
         when {
-            engine.isListening -> engine.stop()      // הטקסט האחרון נכנס, ואז onFinished → done()
+            engine.owns(kbSession) && engine.isListening -> engine.stop()      // הטקסט האחרון נכנס, ואז onFinished → done()
             engine.state() == "finishing" -> {}     // כבר בעצירה
             else -> { autoStart = false; PushToTalk.done(); render() } // עוד לא התחיל להקשיב (למשל המודל נטען)
         }
     }
 
-    override fun pttListening() = engine.isListening || engine.state() == "finishing"
+    override fun pttListening() = engine.owns(kbSession) && (engine.isListening || engine.state() == "finishing")
 
     // בודק מה יש לפני הסמן: אם התו האחרון אינו רווח, מילים חדשות יקבלו רווח לפניהן;
     // אם יש שם רווחים (לא ירידת שורה), סימן פיסוק בתחילת ההכתבה יסיר אותם

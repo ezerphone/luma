@@ -44,7 +44,7 @@ class CustomizationActivity : BaseActivity() {
         private fun prefs(c: Context) = c.getSharedPreferences("customization", Context.MODE_PRIVATE)
         fun onBoot(c: Context) {
             if (!prefs(c).getBoolean(GRANT_KEY, false)) return
-            if (RootShell.run(GRANT_CMD).second.contains("G_OK")) prefs(c).edit().remove(GRANT_KEY).apply()
+            if (RootShell.run(GRANT_CMD, timeoutSec = 30).second.contains("G_OK")) prefs(c).edit().remove(GRANT_KEY).apply()
         }
         private val CAMERA_ASSET = listOf("camera_stock.apk", "camera_upgraded.apk")
         // מדיניות המתקין: המתקין קורא את הקובץ בכל ניסיון התקנה (קובץ חסר = פתוח בלי סיסמה)
@@ -190,12 +190,16 @@ class CustomizationActivity : BaseActivity() {
         "/system/system_ext/priv-app|/system/system_ext/app|/system/system_ext/etc)(/|\$)"
     private fun covers() = "cut -d' ' -f5 /proc/self/mountinfo | grep -E '$SYS_RE'"
 
+    // השינוי נכתב מתחת לכיסוי של מודול: התהליכים הרגילים יראו אותו רק אחרי הפעלה מחדש
+    @Volatile private var underModule = false
     private fun runSystem(cmd: String): String {
         if (runAsRoot(covers() + " | head -1").second.isBlank()) return runAsRoot(cmd).second
+        underModule = true
         val f = File(cacheDir, "sys_cmd.sh")
         f.writeText(
             // מרחב פרטי באמת (אחרת הסרת הכיסוי הייתה משפיעה על כל המכשיר) — ואם לא, עוצרים
-            "mount --make-rprivate / 2>/dev/null || mount -o rprivate / 2>/dev/null\n" +
+            // ה-mount של אנדרואיד (toybox) צריך שני ארגומנטים לשינוי הפצה; --make-rprivate לגיבוי (busybox)
+            "mount -o rprivate none / 2>/dev/null || mount --make-rprivate / 2>/dev/null\n" +
             "if grep -q ' shared:' /proc/self/mountinfo; then echo NS_FAIL; exit 90; fi\n" +
             "for m in \$(${covers()} | sort -r); do umount -l \"\$m\" 2>/dev/null; done\n" +
             "if [ -n \"\$(${covers()})\" ]; then echo NS_FAIL; exit 90; fi\n" +
@@ -252,8 +256,10 @@ class CustomizationActivity : BaseActivity() {
                 steps += "I_OK" to "התקנות"
             } catch (_: Exception) { steps += "X_FAIL" to "הכנת הקבצים" }
             val out = if (steps.any { it.first == "X_FAIL" }) "" else try { runSystem(cmd.toString()) } catch (b: Blocked) {
+                File(filesDir, "installer_policy.conf").delete()
                 runOnUiThread { p.dismiss(); blocked(b.modules) }; return@Thread
             }
+            File(filesDir, "installer_policy.conf").delete()   // הקובץ הזמני (עם טביעת הסיסמה) — תמיד נמחק
             val failed = steps.filter { !out.contains(it.first) }
             // הכול הצליח: מסמנים שההגדרה בוצעה (במחיצת המערכת — שורד איפוס) ומפעילים מחדש
             val marked = failed.isEmpty() && try { runSystem(REMOUNT +
@@ -262,7 +268,7 @@ class CustomizationActivity : BaseActivity() {
                 "mount -o ro,remount /system 2>/dev/null || true").contains("D_OK") } catch (_: Blocked) { false }
             runOnUiThread {
                 // לא הוחלפה ולא נמחקה אפליקציה (רק הגדרת ההתקנות, שנקראת בכל התקנה) — בלי הפעלה מחדש
-                if (marked && steps.none { it.first != "I_OK" }) { p.dismiss(); recreate(); return@runOnUiThread }
+                if (marked && steps.none { it.first != "I_OK" } && !underModule) { p.dismiss(); recreate(); return@runOnUiThread }
                 if (marked) { Thread { runAsRoot("sync; reboot") }.start(); return@runOnUiThread }
                 p.dismiss()
                 val report = steps.joinToString("\n") { (k, name) -> (if (k in failed.map { it.first }) "✗  " else "✓  ") + name }

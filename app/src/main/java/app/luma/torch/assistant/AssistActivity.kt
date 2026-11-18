@@ -411,6 +411,10 @@ class AssistActivity : BaseActivity(), Listen.Callback {
         override fun onDetachedFromWindow() { anim.cancel(); super.onDetachedFromWindow() }
     }
 
+    // יצאו מהחלונית בלי לסגור אותה (כפתור הבית, אפליקציה אחרת): המוזיקה חוזרת לעוצמה; חוזרים אליה — מונמכת שוב
+    override fun onStop() { super.onStop(); if (!isChangingConfigurations) Hotword.duckOff(this) }
+    override fun onRestart() { super.onRestart(); Hotword.duckOn(this) }
+
     companion object {
         // כמה חלוניות פתוחות (בפתיחה מחדש החדשה נוצרת לפני שהישנה נסגרת) — ההנמכה נגמרת רק כשהאחרונה נסגרת
         private var live = 0

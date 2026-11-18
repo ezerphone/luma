@@ -20,6 +20,8 @@ object RootShell {
 
     // נקרא בכל כניסה לעזרים: הבדיקה היחידה של root
     fun warmUp() {
+        // בדיקה חוזרת אחרי כישלון: לנסות שוב קודם את המצב המלא (--mount-master)
+        if (checked && !ok) plainSu = false
         checked = false
         Thread { hasRoot() }.start()
     }
@@ -49,10 +51,10 @@ object RootShell {
 
     // פקודה כ-root. אם הבדיקה בכניסה נכשלה — לא מבקשים שוב (עד הכניסה הבאה)
     @Synchronized
-    fun run(cmd: String): Pair<Int, String> {
+    fun run(cmd: String, timeoutSec: Long = TIMEOUT_SEC): Pair<Int, String> {
         if (checked && !ok) return -1 to "denied"
         if (!checked && !hasRoot()) return -1 to "denied"
-        return exec(cmd)
+        return exec(cmd, timeoutSec = timeoutSec)
     }
 
     private fun open(): Boolean {

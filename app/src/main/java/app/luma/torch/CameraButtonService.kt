@@ -105,8 +105,9 @@ class CameraButtonService : AccessibilityService() {
         val down = e.action == KeyEvent.ACTION_DOWN
         if (down) { if (e.repeatCount > 0) return true; screenOffPress = true }
         else if (!screenOffPress) {
-            // הלחיצה התחילה כשהמסך דלק והמסך כבה לפני העזיבה: עזיבה של הכתבה ("החזקה") — עוצרים, שההכתבה לא תיתקע
-            if (dictKey) camera(e)
+            // הלחיצה התחילה כשהמסך דלק והמסך כבה לפני העזיבה: מסיימים אותה כרגיל (עזיבת הכתבה / לחיצה קצרה —
+            // שלא תיחשב ללחיצה ארוכה ושההכתבה לא תיתקע)
+            camera(e)
             return true
         }
         else screenOffPress = false

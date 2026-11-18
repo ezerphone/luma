@@ -62,7 +62,7 @@ class MainActivity : BaseActivity() {
         val btCard = big(R.drawable.ic_bluetooth, "כתובת בלוטוס", "שינוי כתובת MAC", BtAddressActivity::class.java)
         val sysCard = big(R.drawable.ic_statusbar, "הגדרות מערכת", "כפתור סיבוב, עיצוב הסטטוס בר וקיצורים", SystemSettingsActivity::class.java)
         val hideCard = big(R.drawable.ic_hide, "הסתרת אייקונים", "הסתרת אייקון של אפליקציה ממסך הבית", HideIconActivity::class.java)
-        val custCard = big(R.drawable.ic_tune, "התאמה אישית", if (CustomizationActivity.setupDone()) "בחירת מצלמה" else "רדיו, מציג HTML, חנות ומצלמה — הגדרה חד-פעמית", CustomizationActivity::class.java)
+        val custCard = big(R.drawable.ic_tune, "התאמה אישית", custCaption(), CustomizationActivity::class.java)
         val mockCard = big(R.drawable.ic_location, "מיקום מדומה", "מתן הרשאת מיקום מזויף לאפליקציה", MockLocationActivity::class.java)
         pageWithFooter(
             footer(),
@@ -78,16 +78,23 @@ class MainActivity : BaseActivity() {
         // כתובת בלוטוס והתאמה אישית דורשות root; הסתרת אייקונים דורשת הרשאת מערכת (priv-app),
         // ונבדקת ישירות ללא צורך ב-root. בהגדרות מערכת כל פריט מנוטרל בנפרד אם חסרה לו הרשאה
         rootCards = listOf(btCard, custCard)
+        this.custCard = custCard
         checkRoot(rootCards)
         checkPerm(hideCard, "android.permission.CHANGE_COMPONENT_ENABLED_STATE")
     }
 
     private var rootCards: List<View> = emptyList()
+    private var custCard: View? = null
+    private fun custCaption() = if (CustomizationActivity.setupDone()) "בחירת מצלמה" else "רדיו, מציג HTML, חנות ומצלמה — הגדרה חד-פעמית"
     private val NEEDS_ROOT = " · דורש root"
 
     // חוזרים למסך הראשי (מתוך מסך אחר באפליקציה או מבחוץ): אם הבדיקה בכניסה נכשלה — בודקים שוב
     override fun onRestart() {
         super.onRestart()
+        // חזרה מההתאמה האישית (גם בלי הפעלה מחדש): הכיתוב של הכרטיס לפי המצב העדכני
+        ((custCard as? ViewGroup)?.getChildAt(1) as? ViewGroup)?.getChildAt(1)?.let { t -> (t as? TextView)?.let { tv ->
+            tv.text = custCaption() + if (tv.text.endsWith(NEEDS_ROOT)) NEEDS_ROOT else ""
+        } }
         if (RootShell.failed) { RootShell.warmUp(); checkRoot(rootCards) }
     }
 

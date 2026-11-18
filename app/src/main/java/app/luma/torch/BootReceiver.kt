@@ -15,8 +15,13 @@ class BootReceiver : BroadcastReceiver() {
         try { app.luma.torch.assistant.Hotword.sync(c) } catch (_: Exception) {}
         // אחרי החלפת מצלמה: מתן הרשאות האחסון למצלמה (פעם אחת, ברקע)
         if (i.action == Intent.ACTION_BOOT_COMPLETED) {
+            // אנדרואיד נותן לשידור הזה עד כדקה: משחררים אותו אחרי 40 שניות לכל היותר (הפעולה ממשיכה ברקע),
+            // כדי ש-root איטי בהדלקה לא יגרום למערכת לסגור את עזרים
             val done = goAsync()
-            Thread { try { CustomizationActivity.onBoot(c) } catch (_: Exception) {} finally { done.finish() } }.start()
+            val once = java.util.concurrent.atomic.AtomicBoolean(false)
+            val finish = { if (once.compareAndSet(false, true)) done.finish() }
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ finish() }, 40_000)
+            Thread { try { CustomizationActivity.onBoot(c) } catch (_: Exception) {} finally { finish() } }.start()
         }
     }
 }

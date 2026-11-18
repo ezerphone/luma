@@ -67,8 +67,14 @@ object Hotword {
                     .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build()).build()
             if (c.getSystemService(android.media.AudioManager::class.java).requestAudioFocus(r) == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED) duck = r
         } catch (_: Exception) {}
+        // רשת ביטחון: אם משהו לא שחרר (החלונית לא נפתחה וכד') — המוזיקה חוזרת לעוצמה אחרי 2 דקות
+        val app = c.applicationContext
+        duckH.removeCallbacksAndMessages(null)
+        duckH.postDelayed({ duckOff(app) }, 120_000)
     }
+    private val duckH = android.os.Handler(android.os.Looper.getMainLooper())
     fun duckOff(c: Context) {
+        duckH.removeCallbacksAndMessages(null)
         val r = duck ?: return; duck = null
         try { c.getSystemService(android.media.AudioManager::class.java).abandonAudioFocusRequest(r) } catch (_: Exception) {}
     }

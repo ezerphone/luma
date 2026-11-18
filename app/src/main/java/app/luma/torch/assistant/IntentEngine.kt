@@ -2,6 +2,7 @@ package app.luma.torch.assistant
 
 import java.time.DayOfWeek
 import java.time.Duration
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.temporal.TemporalAdjusters
 
@@ -33,7 +34,9 @@ class IntentEngine {
                 base.copy(time = d?.let { now.plus(it).withSecond(0).withNano(0) } ?: t.clockTime(now, alarm = true))
             }
             "reminder" -> {
-                val d = if (t.has("בעוד") || t.has("עוד")) t.duration() else null
+                // רק משך הזמן שמיד אחרי "בעוד" ("בעוד עשר דקות לשים את העוגה לחצי שעה" = 10 דקות)
+                val b = t.norm.indexOfFirst { it == n("בעוד") || it == n("עוד") }
+                val d = if (b >= 0) t.duration(b + 1, contiguous = true) else null
                 val time = d?.let { now.plus(it).withSecond(0).withNano(0) } ?: t.clockTime(now)
                 base.copy(duration = d, time = time, text = t.remainder(REMINDER_WORDS).ifBlank { null })
             }
@@ -117,15 +120,20 @@ class IntentEngine {
             "הדלקת" to "candles", "נרות" to "candles", "כניסת" to "candles", "נכנסת" to "candles", "מתחילה" to "candles",
             "יציאת" to "shabbat_end", "יוצאת" to "shabbat_end", "צאת" to "shabbat_end", "מוצאי" to "shabbat_end", "נגמרת" to "shabbat_end",
             "הצום" to "fast", "צום" to "fast", "שקיעה" to "sunset", "השקיעה" to "sunset", "שקיעת" to "sunset", "שוקעת" to "sunset",
-            "זריחה" to "sunrise", "הזריחה" to "sunrise", "הנץ" to "sunrise", "זורחת" to "sunrise", "חצות" to "chatzot", "עלות" to "dawn",
+            "זריחה" to "sunrise", "הזריחה" to "sunrise", "הנץ" to "sunrise", "נץ" to "sunrise", "החמה" to "sunrise", "זורחת" to "sunrise", "חצות" to "chatzot", "עלות" to "dawn",
             "שמע" to "shema", "תפילה" to "tefila", "שחרית" to "tefila", "פלג" to "plag", "מנחה" to "mincha", "זמני" to "all", "זמנים" to "all", "הזמנים" to "all"
         ).map { n(it.first) to it.second }
     }
 
     // ---------- מילים במשפט ----------
     class Tok(text: String) {
-        val orig: List<String> = text.replace(Regex("([בלמ])-(\\d)"), "$1$2").replace(Regex("[^\\p{L}\\p{N}:.%]+"), " ").trim()
-            .split(' ').map { it.trim('.') }.filter { it.isNotEmpty() }
+        // גרשיים בתוך מילה נמחקים ("ל״ג" → "לג", "ק״ג" → "קג", "אחה״צ" → "אחהצ"); פסיק אחרי מילה נשמר בצד (רשימת קניות)
+        private val toks: List<Pair<String, Boolean>> = text.replace(Regex("([בלמ])-(\\d)"), "$1$2")
+            .replace(Regex("(?<=\\p{L})[״\"׳'](?=\\p{L}|\\s|$)"), "")
+            .let { t -> Regex("[\\p{L}\\p{N}:.%]+").findAll(t).map { m -> m.value.trim('.') to (t.substring(m.range.last + 1).trimStart().startsWith(",")) } }
+            .filter { it.first.isNotEmpty() }.toList()
+        val orig: List<String> = toks.map { it.first }
+        private val commaAfter: List<Boolean> = toks.map { it.second }
         // כמו הנרמול של המסווג, אבל שומר נקודתיים (7:30) ומספרים עשרוניים
         val norm: List<String> = orig.map { w ->
             if (Regex("^[בלמ]?\\d+(\\.\\d+)?%?$").matches(w)) w.removeSuffix("%")
@@ -133,17 +141,23 @@ class IntentEngine {
         }
 
         fun has(w: String) = norm.contains(n(w))
+        // כמה מילים ברצף ("הכי חזק", "אחר הצהריים")
+        fun phrase(p: String): Boolean {
+            val ws = p.split(' ').map { n(it) }
+            return (0..norm.size - ws.size).any { i -> ws.indices.all { norm[i + it] == ws[it] } }
+        }
 
         // מספר ראשון במשפט: ספרות (כולל עשרוני / אחוזים) או מילים ("מאתיים וחמישים", "שלושים")
         fun amount(): Double? {
             for (w in orig) Regex("^[בלמ]?-?(\\d+(?:\\.\\d+)?)%?$").find(w)?.let { return it.groupValues[1].toDouble() }
-            for (i in norm.indices) number(i)?.let { return it.first.toDouble() }
+            // הסכום במילים ("מאה", "מאתיים וחמישים") מסומן — לא נכנס לתיאור ההוצאה
+            for (i in norm.indices) number(i)?.let { use(i, i + it.second); return it.first.toDouble() }
             return null
         }
 
         fun percent(): Double? = when {
-            has("מקסימום") || has("למקסימום") || has("מלא") || has("הכי חזק") -> 100.0
-            has("מינימום") || has("למינימום") || has("הכי חלש") -> 0.0
+            has("מקסימום") || has("למקסימום") || has("מלא") || phrase("הכי חזק") || phrase("הכי גבוה") -> 100.0
+            has("מינימום") || has("למינימום") || phrase("הכי חלש") || phrase("הכי נמוך") -> 0.0
             has("חצי") || has("לחצי") -> 50.0
             else -> amount()
         }
@@ -163,7 +177,22 @@ class IntentEngine {
                 val nx = norm.getOrNull(b + 1)
                 if (nx == n("יומיים")) { use(b, b + 2); return 2 }
                 if (nx == n("שבוע")) { use(b, b + 2); return 7 }
-                number(b + 1)?.let { (v, k) -> if (norm.getOrNull(b + 1 + k) in setOf(n("ימים"), n("יום"))) { use(b, b + 2 + k); return v } }
+                if (nx == n("שבועיים")) { use(b, b + 2); return 14 }
+                // חודש / חודשיים / חצי שנה / שנה — לפי לוח השנה
+                val today = LocalDate.now()
+                fun months(m: Long, k: Int): Int { use(b, b + 1 + k); return java.time.temporal.ChronoUnit.DAYS.between(today, today.plusMonths(m)).toInt() }
+                if (nx == n("חודש")) return months(1, 1)
+                if (nx == n("חודשיים")) return months(2, 1)
+                if (nx == n("שנה")) return months(12, 1)
+                if (nx == n("חצי") && norm.getOrNull(b + 2) == n("שנה")) return months(6, 2)
+                number(b + 1)?.let { (v, k) ->
+                    when (norm.getOrNull(b + 1 + k)) {
+                        n("ימים"), n("יום") -> { use(b, b + 2 + k); return v }
+                        n("שבועות") -> { use(b, b + 2 + k); return v * 7 }
+                        n("חודשים") -> return months(v.toLong(), k + 1)
+                        else -> {}
+                    }
+                }
             }
             return when {
                 has("מחרתיים") -> 2
@@ -190,6 +219,8 @@ class IntentEngine {
         fun number(i: Int): Pair<Int, Int>? {
             if (i >= norm.size) return null
             stripPrefix(norm[i]).toIntOrNull()?.let { return it to 1 }
+            // "כמה שנים עברו" / "שנים מאז" — כאן "שנים" זה שנים, לא 2 ("שניים" במקום אחר — כן 2)
+            if (norm[i] == n("שנים") && (norm.getOrNull(i - 1) == n("כמה") || norm.getOrNull(i + 1) in setOf(n("עברו"), n("מאז"), n("לפני"), n("עוד")))) return null
             fun w(j: Int): String? {
                 val t = norm.getOrNull(j) ?: return null
                 if (j == i) return stripPrefix(t)
@@ -225,11 +256,13 @@ class IntentEngine {
         }
 
         // משך זמן: "עשר דקות", "חצי שעה", "שעה וחצי", "שעתיים", "רבע שעה", "שלושת רבעי שעה", "30 שניות", "דקה וחצי", "מאה דקות"
-        fun duration(): Duration? {
+        // contiguous: רק רצף אחד שמתחיל ב-from (אחרי "בעוד"), עוצרים במילה הראשונה שאינה חלק ממשך זמן
+        fun duration(from: Int = 0, contiguous: Boolean = false): Duration? {
             var total = Duration.ZERO
             var found = false
-            var i = 0
+            var i = from
             while (i < norm.size) {
+                val before = i
                 val raw = norm[i]
                 val w = if (raw == n("וחצי") || raw == n("ורבע")) raw else unitWord(raw)!!
                 val next = unitWord(norm.getOrNull(i + 1))
@@ -250,24 +283,44 @@ class IntentEngine {
                     else -> {
                         val num = number(i)
                         if (num != null) {
-                            val unit = unitWord(norm.getOrNull(i + num.second))
-                            val d = when (unit) {
-                                in MIN_UNIT -> Duration.ofMinutes(num.first.toLong())
-                                in HOUR_UNIT -> Duration.ofHours(num.first.toLong())
-                                in SEC_UNIT -> Duration.ofSeconds(num.first.toLong())
-                                else -> null
+                            // "שלוש וחצי דקות" / "עשר ורבע שעות": המספר, אחריו חצי/רבע, ואז היחידה
+                            var k = num.second; var frac = 0.0
+                            if (norm.getOrNull(i + k) == n("וחצי")) { frac = 0.5; k++ } else if (norm.getOrNull(i + k) == n("ורבע")) { frac = 0.25; k++ }
+                            val unit = unitWord(norm.getOrNull(i + k))
+                            val sec = when (unit) { in MIN_UNIT -> 60L; in HOUR_UNIT -> 3600L; in SEC_UNIT -> 1L; else -> 0L }
+                            if (sec > 0) {
+                                total += Duration.ofSeconds(((num.first + frac) * sec).toLong()); found = true
+                                use(i, i + k + 1); i += k + 1; continue
                             }
-                            if (d != null) { total += d; found = true; use(i, i + num.second + 1); i += num.second + 1; continue }
                         }
                     }
                 }
+                if (contiguous && !used[before] && (found || i > from + 1)) break
                 i++
             }
             return if (found && !total.isZero) total else null
         }
 
         private val AT_WORDS by lazy { setOf(n("בשעה"), n("לשעה"), n("השעה")) }
-        private val PARTS by lazy { setOf(n("בבוקר"), n("בערב"), n("בלילה"), n("בצהריים"), n("אחהצ"), n("הצהריים"), n("אחרי")) }
+        private val PARTS by lazy { setOf(n("בבוקר"), n("בערב"), n("בלילה"), n("בצהריים"), n("בצהרים"), n("אחהצ"), n("הצהריים"), n("הצהרים"),
+            n("אחרי"), n("אחר"), n("לפנות"), n("הערב")) }
+        // מסמנים רק את מילות חלק היום עצמן ("ארוחת ערב" נשאר בטקסט)
+        private fun markParts() {
+            val single = setOf(n("בבוקר"), n("בערב"), n("בלילה"), n("בצהריים"), n("בצהרים"), n("אחהצ"), n("הערב"))
+            for (i in norm.indices) {
+                if (norm[i] in single) use(i, i + 1)
+                if (norm[i] == n("לפנות") && norm.getOrNull(i + 1) in setOf(n("בוקר"), n("ערב"))) use(i, i + 2)
+                if ((norm[i] == n("אחר") || norm[i] == n("אחרי")) && norm.getOrNull(i + 1) in setOf(n("הצהריים"), n("הצהרים"))) use(i, i + 2)
+            }
+        }
+        // חלק היום שנאמר: am / pm / noon / night, או null
+        private fun dayPart(): String? = when {
+            phrase("לפנות בוקר") || has("בבוקר") -> "am"
+            phrase("לפנות ערב") || has("בערב") || has("הערב") || has("אחהצ") || ((has("אחרי") || has("אחר")) && (has("הצהריים") || has("הצהרים"))) -> "pm"
+            has("בצהריים") || has("בצהרים") -> "noon"
+            has("בלילה") -> "night"
+            else -> null
+        }
         private class Cand(val hour: Int, val minute: Int, val start: Int, val end: Int, val kind: Int)  // kind: 3 ודאי (7:30, "בשעה"), 2 ב-, 1 ל-
 
         // שעה: "בשש וחצי", "רבע לשבע", "בשבע ועשרים", "ב-7:30", "ב-7.30", "בשעה שמונה בערב", "מחר בחמש".
@@ -290,14 +343,18 @@ class IntentEngine {
                     }
                     continue
                 }
-                // רבע ל-X / עשרים ל-X / עשרה ל-X / חמש ל-X
-                val before = mapOf(n("רבע") to 15, n("עשרים") to 20, n("עשרה") to 10, n("חמש") to 5)
+                // רבע ל-X / עשרים ל-X / עשרה ל-X / עשר ל-X / חמש(ה) ל-X / עשרים וחמש ל-X (גם "לשתים עשרה")
+                val before = mapOf(n("רבע") to 15, n("עשרים") to 20, n("עשרה") to 10, n("עשר") to 10, n("חמש") to 5, n("חמישה") to 5)
                 val bw = if (w.length > 3 && (w[0] == 'ב' || w[0] == 'ל')) w.substring(1) else w
-                if (bw in before && i + 1 < norm.size && norm[i + 1].startsWith("ל")) {
-                    val h = hourWord(norm[i + 1].substring(1))
+                var bi = i + 1; var mins = before[bw]
+                if (bw == n("עשרים") && norm.getOrNull(i + 1) in setOf(n("וחמש"), n("וחמישה"))) { mins = 25; bi = i + 2 }
+                if (mins != null && bi < norm.size && norm[bi].startsWith("ל")) {
+                    var h = hourWord(norm[bi].substring(1))
+                    var end = bi + 1
+                    if (h != null && h in 1..2 && norm.getOrNull(end) in setOf(n("עשרה"), n("עשר"))) { h += 10; end++ }
                     if (h != null) {
                         var hh = (h + 11) % 12; if (hh == 0) hh = 12
-                        cands += Cand(hh, 60 - before[bw]!!, from, i + 2, if (at || w[0] == 'ב') 3 else 2); continue
+                        cands += Cand(hh, 60 - mins, from, end, if (at || w[0] == 'ב') 3 else 2); continue
                     }
                 }
                 // ב/ל/בשעה X
@@ -310,43 +367,66 @@ class IntentEngine {
                 // דקות אחרי: וחצי / ורבע / ועשרים [וחמש] / וחמש / ו-X דקות
                 var minute = 0
                 val m = norm.getOrNull(j)
+                val less = mapOf(n("רבע") to 15, n("עשרה") to 10, n("עשר") to 10, n("חמש") to 5, n("חמישה") to 5, n("עשרים") to 20)
                 if (m != null) when {
                     m == n("וחצי") -> { minute = 30; j++ }
                     m == n("ורבע") -> { minute = 15; j++ }
+                    // "שמונה פחות רבע" = 7:45
+                    m == n("פחות") && norm.getOrNull(j + 1) in less -> {
+                        minute = 60 - less[norm[j + 1]]!!; hour = if (hour == 1) 12 else if (hour == 13) 12 else hour - 1; j += 2
+                    }
                     m.startsWith("ו") && number(j) != null -> {
                         val (v, k) = number(j)!!
                         if (v in 1..59) { minute = v; j += k; if (norm.getOrNull(j) in MIN_UNIT) j++ }
                     }
+                    // "שבע ארבעים" / "שמונה חמישים וחמש" — דקות בלי ו'
+                    m in TENS && number(j) != null -> {
+                        val (v, k) = number(j)!!
+                        if (v in 20..59) { minute = v; j += k; if (norm.getOrNull(j) in MIN_UNIT) j++ }
+                    }
                 }
                 cands += Cand(hour, minute, from, j, if (at) 3 else if (pre == "ב") 2 else 1)
             }
-            if (cands.isEmpty()) return null
-            val partAt = norm.indexOfFirst { it in PARTS }
-            fun pick(list: List<Cand>) = list.firstOrNull { partAt >= 0 && partAt == it.end } ?: list.last()
-            val best = cands.filter { it.kind == 3 }.takeIf { it.isNotEmpty() }?.let { pick(it) }
-                ?: cands.filter { it.kind == 2 }.takeIf { it.isNotEmpty() }?.let { pick(it) }
-                ?: cands.filter { it.kind == 1 }.lastOrNull { alarm || it.end == norm.size || norm[it.end] in PARTS || norm[it.end] in MIN_UNIT }
-                ?: return null
-            use(best.start, best.end)
-            norm.indices.filter { norm[it] in PARTS }.forEach { use(it, it + 1) }
-            val hour = best.hour; val minute = best.minute
-            val part = when {
-                has("בבוקר") -> "am"
-                has("בערב") || has("אחהצ") || (has("אחרי") && has("הצהריים")) -> "pm"
-                has("בלילה") -> if (hour in 7..11) "pm" else "am"
-                // "שתיים עשרה בצהריים" = 12:00 (לא חצות); 1–5 בצהריים = אחר הצהריים
-                has("בצהריים") -> if (hour in 1..5 || hour == 12) "pm" else "am"
-                else -> null
-            }
-            var h24 = hour % 24
-            if (part == "pm" && h24 < 12) h24 += 12
-            if (part == "am" && h24 == 12) h24 = 0
+            val part = dayPart()
             val off = dayOffset()
             val wd = weekday()
             var day = now.toLocalDate().plusDays(off.toLong())
             wd?.let { day = now.toLocalDate().with(TemporalAdjusters.next(it)) }
+            // אחרי חצות (עד 4 לפנות בוקר) "מחר" = היום שמתחיל עכשיו — עוד לא ישנו, וזה ה"מחר" שהתכוונו אליו
+            val lateNight = off == 1 && wd == null && now.hour < 4
+            if (cands.isEmpty()) {
+                // "מחר בערב" / "ביום שישי בצהריים" בלי שעה: שעה רגילה לחלק היום (לא בשעון מעורר — שם שואלים)
+                if (alarm || part == null || (off == 0 && wd == null && !has("הערב"))) return null
+                val h = when { phrase("לפנות בוקר") -> 6; part == "am" -> 9; part == "noon" -> 12; part == "night" -> 21
+                    has("אחהצ") || has("אחרי") || has("אחר") -> 16; else -> 19 }
+                markParts()
+                var t = day.atTime(h, 0)
+                if (lateNight && t.minusDays(1).isAfter(now)) t = t.minusDays(1)
+                return if (t.isAfter(now)) t else null
+            }
+            val partAt = norm.indexOfFirst { it in PARTS }
+            fun pick(list: List<Cand>) = list.firstOrNull { partAt >= 0 && partAt == it.end } ?: list.last()
+            // ל- (בלי "בשעה") רק כשאין שעה עם ב- / ספרות: "תזכורת לשמונה וחצי לקחת תרופה" = 20:30, "להתקשר לשני בשש" = 18:00
+            val best = cands.filter { it.kind == 3 }.takeIf { it.isNotEmpty() }?.let { pick(it) }
+                ?: cands.filter { it.kind == 2 }.takeIf { it.isNotEmpty() }?.let { pick(it) }
+                ?: cands.filter { it.kind == 1 }.takeIf { it.isNotEmpty() }?.let { pick(it) }
+                ?: return null
+            use(best.start, best.end)
+            markParts()
+            val hour = best.hour; val minute = best.minute
+            val half = when (part) {
+                "am" -> "am"
+                "pm" -> "pm"
+                "night" -> if (hour in 7..11) "pm" else "am"
+                // "שתיים עשרה בצהריים" = 12:00 (לא חצות); 1–5 בצהריים = אחר הצהריים
+                "noon" -> if (hour in 1..5 || hour == 12) "pm" else "am"
+                else -> null
+            }
+            var h24 = hour % 24
+            if (half == "pm" && h24 < 12) h24 += 12
+            if (half == "am" && h24 == 12) h24 = 0
             var t = day.atTime(h24, minute)
-            if (part == null && hour in 1..12) {
+            if (half == null && hour in 1..12) {
                 if (alarm && (off != 0 || wd != null)) {
                     // שעון מעורר למחר / ליום X בלי בוקר/ערב: בוקר ("תעיר אותי מחר בשש" = 06:00), 12 = צהריים
                     t = day.atTime(hour % 12 + if (hour == 12) 12 else 0, minute)
@@ -360,6 +440,7 @@ class IntentEngine {
                     t = day.atTime(if (hour in 1..6) hour + 12 else hour, minute)
                 }
             } else if (!t.isAfter(now) && off == 0 && wd == null) t = t.plusDays(1)
+            if (lateNight && t.minusDays(1).isAfter(now)) t = t.minusDays(1)
             return t
         }
 
@@ -376,7 +457,7 @@ class IntentEngine {
         fun dayOrWeekday(now: LocalDateTime): Int {
             val off = dayOffset()
             if (off != 0) return off
-            val wd = weekday() ?: return 0
+            val wd = weekday() ?: (if (has("בשבת") || has("בשבת הזאת") || phrase("בשבת הקרובה")) DayOfWeek.SATURDAY else null) ?: return 0
             return java.time.temporal.ChronoUnit.DAYS.between(now.toLocalDate(), now.toLocalDate().with(TemporalAdjusters.next(wd))).toInt()
         }
 
@@ -399,7 +480,8 @@ class IntentEngine {
             var s = 0; while (s < size && noise(s)) s++
             var e = size - 1; while (e >= s && noise(e)) e--
             for (i in 0 until size) if (i < s || i > e || time(i)) drop[i] = true
-            return orig.filterIndexed { i, _ -> !drop[i] }.joinToString(" ").trim()
+            // פסיק שאחרי מילה נשמר ("חלב, לחם, ביצים" — שלושה פריטים)
+            return orig.indices.filter { !drop[it] }.joinToString(" ") { orig[it] + if (commaAfter[it] && it < e) "," else "" }.trim()
         }
 
         // שם איש הקשר: מה שנשאר אחרי מילות החיוג, בלי ה-ל בהתחלה ("לאמא" → "אמא")
@@ -430,10 +512,21 @@ class IntentEngine {
             return q to artist
         }
 
+        // צום מסוים לפי שמו
+        private fun fastKey(): String? = when {
+            has("גדליה") -> "gedalia"
+            has("כיפור") || has("הכיפורים") || has("כיפורים") -> "kippur"
+            has("טבת") || has("בטבת") -> "tevet10"
+            has("אסתר") -> "esther"
+            has("תמוז") || has("בתמוז") -> "tammuz17"
+            has("באב") -> "av9"
+            else -> null
+        }
+
         fun zman(): String {
             // צום / תענית — לפני שאר המילים ("מתי מתחילה התענית" זה לא הדלקת נרות, "מתי נגמרת התענית" זה לא צאת שבת)
             if (FAST_WORDS.any { has(it) })
-                return if (FAST_END.any { has(it) }) "fast_end" else "fast_start"
+                return (if (FAST_END.any { has(it) }) "fast_end" else "fast_start") + (fastKey()?.let { ":$it" } ?: "")
             // צאת הכוכבים = של היום (לא צאת שבת)
             if (has("הכוכבים") || has("כוכבים")) return "tzeit"
             for ((k, v) in ZMANIM) if (norm.any { it == k || (it.length > 3 && it.substring(1) == k) }) {
@@ -447,7 +540,7 @@ class IntentEngine {
                 return v
             }
             // "עד מתי שבת" = צאת השבת
-            if (has("שבת") || has("השבת")) return if (has("עד")) "shabbat_end" else "candles"
+            if (has("שבת") || has("השבת")) return if (has("עד") || has("סוף") || has("נגמר") || has("מסתיים") || has("מסתיימת")) "shabbat_end" else "candles"
             return "all"
         }
     }

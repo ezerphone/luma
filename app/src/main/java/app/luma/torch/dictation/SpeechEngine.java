@@ -70,7 +70,10 @@ public final class SpeechEngine {
         boolean beam=RecognitionHints.snapshot(context).beam;
         requestedBeam=beam;
         if(state.equals("ready")&&configuredBeam==beam)return;
+        // ההקלטה הנוכחית נעצרת (המילון האישי השתנה): מודיעים לבעלים שלה, כדי ש"היי עזר"/המקלדת לא יישארו "מקשיבים" בלי הקלטה
+        Session stopped=session;
         cancel();
+        if(stopped!=null) main.post(stopped::onFinished);
         if(wantLoaded) state("loading");
         worker.execute(this::reconcile);
     }

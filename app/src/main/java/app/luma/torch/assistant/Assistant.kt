@@ -141,6 +141,8 @@ object Assistant {
 
     private fun needsUnlockInner(c: Context, said: String): Boolean {
         val r = engine(c).classify(said)
+        // "עוד פעם", "לא שמעתי", "תגיד את זה שוב" — כל בקשה לחזור: פרטי אם התשובה האחרונה הייתה פרטית
+        if (r.label == "repeat") return lastPrivate
         val first = IntentEngine.n(said).split(' ').firstOrNull { it !in IntentEngine.FILLER }
         if (r.label == "open_app" || (first in OPEN_VERBS && r.prob < 0.35f)) {
             if (findApp(c, slots.parse("open_app", r.prob, said).text) != null) return true
@@ -152,8 +154,10 @@ object Assistant {
 
     fun handle(c: Context, said: String): Reply {
         if (isRepeat(said)) return Reply(last.ifBlank { "אין עדיין מה לחזור עליו" })
+        // פרטי או לא — לפי הבקשה לפני שבוצעה (אחרי "כן" לביטול תזכורת השאלה הפתוחה כבר נסגרה)
+        val priv = try { needsUnlock(c, said) } catch (_: Exception) { true }
         val r = handleInner(c, said)
-        if (r.text.isNotBlank()) { last = r.text; lastPrivate = try { needsUnlock(c, said) } catch (_: Exception) { true } }
+        if (r.text.isNotBlank()) { last = r.text; lastPrivate = priv }
         return r
     }
 
@@ -162,7 +166,8 @@ object Assistant {
         hotwordOff(c, raw)?.let { return it }
         if (Extras.isMath(raw)) Extras.calc(raw)?.let { return it }   // "כמה זה 15 כפול 4"
         val said = Phrases.rewrite(raw)   // ניסוחים נוספים ("שים שיר", "תדליקי פנס") → הניסוח שעזר מכיר
-        val r = engine(c).classify(said)
+        // שאלה על שעת צום (גם עם שם הצום: "עד מתי צום יום כיפור") — תמיד זמני היום
+        val r = if (Phrases.isFastTime(said)) OfflineNlu.Result("zmanim", 1f, "", 0f) else engine(c).classify(said)
         val first = IntentEngine.n(said).split(' ').firstOrNull { it !in IntentEngine.FILLER }
         if (r.label == "open_app" || (first in OPEN_VERBS && r.prob < 0.35f)) {
             val u = slots.parse("open_app", r.prob, said)
@@ -247,7 +252,7 @@ object Assistant {
             "shopping_list" -> listShow(c, "shop", "ברשימת הקניות", "רשימת הקניות ריקה")
             "shopping_remove" -> listRemove(c, "shop", u.text, "הורדתי מהרשימה")
             "shopping_clear" -> { prefs(c).edit().remove("list_shop").apply(); Reply("ניקיתי את רשימת הקניות") }
-            "expense_add" -> expenseAdd(c, u.number, u.text)
+            "expense_add" -> expenseAdd(c, u.number, u.text, said)
             "expense_query" -> expenseQuery(c)
             "water_add" -> water(c, (u.number ?: 1.0).toInt())
             "water_query" -> water(c, 0)
@@ -305,7 +310,7 @@ object Assistant {
 
     // ---------- זמן ----------
     fun hm(t: LocalDateTime) = "%d:%02d".format(t.hour, t.minute)
-    private fun dayName(d: LocalDate) = d.dayOfWeek.getDisplayName(TextStyle.FULL, Locale("he"))
+    fun dayName(d: LocalDate) = d.dayOfWeek.getDisplayName(TextStyle.FULL, Locale("he"))
 
     fun say(d: Duration): String {
         val m = d.toMinutes(); val s = d.seconds % 60
@@ -357,7 +362,8 @@ object Assistant {
 
     // "מתי פסח", "כמה ימים עד חנוכה", "כמה ימים עד שבת"
     private fun whenIs(u: IntentEngine.Understanding, today: LocalDate, daysOnly: Boolean, said: String = ""): Reply {
-        val q = IntentEngine.n(u.text.orEmpty())
+        // שם החג מחפשים בכל המשפט (בלי גרשיים) — "ראש השנה", "יום העצמאות", "ל״ג בעומר"
+        val q = IntentEngine.n(said.ifBlank { u.text.orEmpty() }.replace(Regex("[״\"׳']"), ""))
         val key = HebCal.HOLIDAYS.firstOrNull { q.contains(IntentEngine.n(it.first)) }?.second
         val target: LocalDate; val name: String
         when {
@@ -368,6 +374,8 @@ object Assistant {
             else -> { val (d, nm) = anyDate(said, today) ?: return Reply("לא זיהיתי את התאריך"); target = d; name = nm }
         }
         val days = ChronoUnit.DAYS.between(today, target)
+        // תאריך שעבר: "עברו N ימים מאז"
+        if (days < 0) return Reply("${if (-days == 1L) "עבר יום אחד" else if (-days == 2L) "עברו יומיים" else "עברו ${-days} ימים"} מאז $name — ${dayName(target)}, ${HebCal.format(target)}")
         val left = when (days) { 0L -> "היום"; 1L -> "מחר"; 2L -> "בעוד יומיים"; else -> "בעוד $days ימים" }
         return if (daysOnly) Reply("$name $left") else Reply("$name $left — ${dayName(target)}, ${HebCal.format(target)} (${target.dayOfMonth}.${target.monthValue})")
     }
@@ -712,7 +720,8 @@ object Assistant {
     }
 
     private fun reminder(c: Context, u: IntentEngine.Understanding): Reply {
-        val at = u.time ?: if (u.dayOffset > 0) LocalDate.now().plusDays(u.dayOffset.toLong()).atTime(9, 0) else null
+        // "מחר" בלי שעה = 9:00; אחרי חצות (עד 4) "מחר" = הבוקר הקרוב
+        val at = u.time ?: if (u.dayOffset > 0) LocalDate.now().plusDays(u.dayOffset.toLong() - (if (u.dayOffset == 1 && LocalDateTime.now().hour < 4) 1 else 0)).atTime(9, 0) else null
         val what = u.text ?: "תזכורת"
         if (at == null) return Reply("מתי להזכיר לך $what?")
         val num = schedule(c, at, what)
@@ -895,12 +904,14 @@ object Assistant {
         return Reply("$ok: $removed")
     }
 
-    private fun expenseAdd(c: Context, amount: Double?, what: String?): Reply {
+    private fun expenseAdd(c: Context, amount: Double?, what: String?, said: String = ""): Reply {
         if (amount == null) return Reply("כמה הוצאת?")
         val a = list(c, "expense")
         a.put(JSONObject().put("t", System.currentTimeMillis()).put("a", amount).put("w", what ?: ""))
         save(c, "expense", a)
-        return Reply("רשמתי הוצאה של ${"%.0f".format(amount)} ₪" + (what?.let { " על $it" } ?: ""))
+        // "שילמתי 120 שקל בסופר" — "בסופר" כמו שנאמר; אחרת "על …" (ובלי "על על")
+        val direct = Regex("(שקל|שקלים|ש\"ח|ש״ח|₪)\\s+ב").containsMatchIn(said)
+        return Reply("רשמתי הוצאה של ${"%.0f".format(amount)} ₪" + (what?.let { if (direct || it.startsWith("על ")) " $it" else " על $it" } ?: ""))
     }
 
     private fun expenseQuery(c: Context): Reply {
