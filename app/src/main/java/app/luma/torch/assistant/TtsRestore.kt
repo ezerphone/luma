@@ -54,7 +54,10 @@ object TtsRestore {
         }.start()
     }
 
-    private fun copy(c: Context): Result {
+    // הקבצים הזמניים (עשרות מגה) נמחקים תמיד בסוף — גם אם הפריסה או ההעתקה נכשלו באמצע
+    private fun copy(c: Context): Result = try { copyInner(c) } finally { File(c.filesDir, "tts_stage").deleteRecursively() }
+
+    private fun copyInner(c: Context): Result {
         if (!RootShell.hasRoot()) return Result.NO_ROOT
         val d = "/data/user_de/0/$PKG"
         val src = source(c) ?: return Result.FAIL
@@ -69,7 +72,6 @@ object TtsRestore {
             chmod -R u+rwX,g+rwX,o-rwx $d/files/superpacks $d/databases &&
             chcon -R "${'$'}CTX" $d/files/superpacks $d/databases
         """.trimIndent())
-        File(c.filesDir, "tts_stage").deleteRecursively()
         return if (code == 0) Result.OK else Result.FAIL
     }
 }

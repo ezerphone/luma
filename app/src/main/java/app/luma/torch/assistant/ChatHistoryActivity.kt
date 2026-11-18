@@ -31,8 +31,18 @@ class ChatHistoryActivity : BaseActivity() {
 
     private fun endSelect() { selecting = false; picked.clear(); build() }
 
+    // השיחות נטענות ברקע (אחרי חודשים של שימוש יש הרבה קבצים), והמסך נבנה כשהן מוכנות
+    private var loadGen = 0
     private fun build() {
-        val chats = ChatStore.list(this, archive)
+        val gen = ++loadGen
+        Thread {
+            val all = try { ChatStore.all(this) } catch (_: Exception) { emptyList() }
+            runOnUiThread { if (!isFinishing && !isDestroyed && gen == loadGen) buildWith(all) }
+        }.start()
+    }
+
+    private fun buildWith(all: List<ChatStore.Chat>) {
+        val chats = all.filter { it.archived == archive }
         picked.retainAll(chats.map { it.id }.toSet())
         if (selecting && chats.isEmpty()) selecting = false
         val items = chats.map { ch ->
@@ -99,7 +109,7 @@ class ChatHistoryActivity : BaseActivity() {
             }
             views += header(Assistant.NAME, gear, "שיחות אחרונות"); views += newChat; views += items
             // שורת "ארכיון" בתחתית — רק כשיש בו שיחות
-            val archived = ChatStore.list(this, true).size
+            val archived = all.count { it.archived }
             if (archived > 0) views += archiveRow(archived)
             views += TextView(this).apply {
                 text = if (items.isEmpty()) "אין עדיין שיחות" else "לחיצה ארוכה על שיחה — אפשרויות"

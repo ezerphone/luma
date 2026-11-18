@@ -21,7 +21,11 @@ class HotwordActivity : BaseActivity() {
         val keys = listOf("hotword_charging", "hotword_locked", "hotword_off")
         master.isChecked = p.getBoolean("hotword", false)
         subs.forEachIndexed { i, s -> s.isChecked = p.getBoolean(keys[i], false) }
-        master.setOnCheckedChangeListener { _, c -> p.edit().putBoolean("hotword", c).apply(); paint(); Hotword.sync(this) }
+        master.setOnCheckedChangeListener { _, c ->
+            // הפעלה בלי הרשאת מיקרופון: מבקשים אותה קודם; אם לא אושרה — המתג חוזר לכבוי
+            if (c && !Hotword.hasMic(this)) { requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), MIC_REQ); return@setOnCheckedChangeListener }
+            p.edit().putBoolean("hotword", c).apply(); paint(); Hotword.sync(this)
+        }
         subs.forEachIndexed { i, s -> s.setOnCheckedChangeListener { _, c -> p.edit().putBoolean(keys[i], c).apply(); Hotword.sync(this) } }
 
         val note = TextView(this).apply {
@@ -34,4 +38,22 @@ class HotwordActivity : BaseActivity() {
     }
 
     private fun paint() = subs.forEach { grey(it, !master.isChecked) }
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
+        super.onRequestPermissionsResult(code, perms, res)
+        if (code != MIC_REQ) return
+        val ok = Hotword.hasMic(this)
+        Assistant.prefs(this).edit().putBoolean("hotword", ok).apply()
+        master.isChecked = ok   // מפעיל את המאזין: שומר ומסנכרן
+        if (!ok) android.widget.Toast.makeText(this, "צריך לאשר מיקרופון כדי שהיי ${Assistant.NAME} יעבוד", android.widget.Toast.LENGTH_LONG).show()
+        paint(); Hotword.sync(this)
+    }
+
+    // בכניסה: אם ההרשאה בוטלה בינתיים — המתג מראה כבוי
+    override fun onResume() {
+        super.onResume()
+        if (master.isChecked && !Hotword.hasMic(this)) { master.isChecked = false }
+    }
+
+    companion object { private const val MIC_REQ = 41 }
 }

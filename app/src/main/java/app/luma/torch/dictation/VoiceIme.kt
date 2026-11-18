@@ -44,8 +44,12 @@ object VoiceIme {
         if (isEnabled(c) || write(c, true)) p.edit().putBoolean(AUTO_DONE, true).apply()
     }
 
-    // הפעלה שקטה, בלי לשנות את הבחירה השמורה (להכתבה מכפתור המצלמה, שדורשת שהמקלדת תהיה ברשימה)
-    fun enableNow(c: Context): Boolean = isEnabled(c) || write(c, true)
+    // המשתמש כיבה את המקלדת הקולית במפורש
+    fun userOff(c: Context) = DictationPrefs.prefs(c).getBoolean(USER_OFF, false)
+
+    // הפעלה שקטה, בלי לשנות את הבחירה השמורה (להכתבה מכפתור המצלמה, שדורשת שהמקלדת תהיה ברשימה).
+    // אם המשתמש כיבה את המקלדת — לא מדליקים אותה מחדש בשקט
+    fun enableNow(c: Context): Boolean = isEnabled(c) || (!userOff(c) && write(c, true))
 
     // מהמתג במסך: זוכר את הבחירה. אם אין הרשאה, ניסיון דרך root (בחוט רקע). מחזיר false אם לא הצליח מיד.
     fun set(c: Context, on: Boolean): Boolean {

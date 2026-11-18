@@ -119,6 +119,17 @@ object HebCal {
         "purim" to "פורים", "pesach" to "פסח", "atzmaut" to "יום העצמאות", "lagbaomer" to "ל״ג בעומר", "yerushalayim" to "יום ירושלים",
         "shavuot" to "שבועות", "tammuz17" to "י״ז בתמוז", "av9" to "תשעה באב")
 
+    // חגים של כמה ימים: אם שואלים באמצע החג — עונים "עכשיו", לא "בעוד שנה"
+    private val HOLIDAY_DAYS = mapOf("rosh_hashana" to 2, "sukkot" to 7, "chanukah" to 8, "pesach" to 7)
+    // היום הוא היום ה-N של החג (1 = הראשון), או null אם החג לא עכשיו
+    fun dayOfHoliday(key: String, today: LocalDate): Int? {
+        val len = HOLIDAY_DAYS[key] ?: return null
+        val t = rd(today); val y = of(today).y
+        for (yy in y - 1..y) holiday(key, yy)?.let { if (t >= it && t < it + len) return (t - it + 1).toInt() }
+        return null
+    }
+    fun holidayLength(key: String) = HOLIDAY_DAYS[key] ?: 1
+
     // המופע הבא של החג (היום או אחריו)
     fun nextHoliday(key: String, today: LocalDate): LocalDate? {
         val y = of(today).y

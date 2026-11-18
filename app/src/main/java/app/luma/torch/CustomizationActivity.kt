@@ -90,58 +90,51 @@ class CustomizationActivity : BaseActivity() {
         }.start()
     }
 
-    private fun note(t: String) = TextView(this).apply { text = t; textSize = 12f; setTextColor(dim); setPadding(dp(2), dp(6), 0, 0) }
-
-    // תצוגה מקוצרת (כדי שהמסך ייכנס בלי גלילה): כותרת מימין והבחירה לידה, באותה שורה
-    private fun small(names: List<String>, enabled: List<Boolean>, sel: () -> Int, pick: (Int) -> Unit): LinearLayout {
+    // בחירה בין כמה אפשרויות; אפשרות לא זמינה — אפורה ולא לחיצה (העיצוב המקורי)
+    private fun choice(names: List<String>, enabled: List<Boolean>, sel: () -> Int, pick: (Int) -> Unit): LinearLayout {
         val cs = mutableListOf<TextView>()
         fun paint() = cs.forEachIndexed { i, c -> style(c, sel() == i); c.alpha = if (enabled[i]) 1f else 0.35f }
-        names.forEachIndexed { i, n ->
-            cs += tv(n, 13f) { if (enabled[i]) { pick(i); paint() } }.apply { setPadding(dp(2), dp(8), dp(2), dp(8)); isSingleLine = true }
-        }
+        names.forEachIndexed { i, n -> cs += tv(n, 14f) { if (enabled[i]) { pick(i); paint() } } }
         paint()
-        return LinearLayout(this).apply { cs.forEach { addView(it, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), 0, dp(2), 0) }) } }
+        return row(cs)
     }
 
-    private fun rowCard(title: String, choice: View, vararg below: View) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; background = shape(card, 18, line)
-        setPadding(dp(12), dp(9), dp(12), dp(9))
-        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
-        addView(LinearLayout(this@CustomizationActivity).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(TextView(this@CustomizationActivity).apply { text = title; textSize = 14f; setTextColor(fg); typeface = android.graphics.Typeface.DEFAULT_BOLD },
-                LinearLayout.LayoutParams(dp(78), -2))
-            addView(choice, LinearLayout.LayoutParams(0, -2, 1f))
-        })
-        below.forEach { addView(it) }
-    }
+    private fun note(t: String) = TextView(this).apply { text = t; textSize = 13f; setTextColor(dim); setPadding(dp(2), dp(10), 0, 0) }
 
-    private fun button(t: String, click: () -> Unit) = tv(t, 15f, click).apply {
-        style(this, true); setPadding(dp(2), dp(11), dp(2), dp(11))
-        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
-    }
-
-    // התקנות: פתוח / רק עדכונים / חסום, ואם רוצים — סיסמה (לא ב"חסום": אין פעולה מותרת להגן עליה)
+    // התקנת אפליקציות: פתוח / רק עדכונים / חסום, ואם רוצים — סיסמה (לא ב"חסום": אין פעולה מותרת להגן עליה)
+    private val INSTALL_NOTES = listOf("אפשר להתקין ולעדכן אפליקציות", "אפשר רק לעדכן אפליקציות קיימות", "אי אפשר להתקין ולא לעדכן")
     private fun installPart(): View {
-        val pwBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val sw = Switch(this).apply { text = "דרוש סיסמה"; textSize = 13.5f; setTextColor(fg); isChecked = needPw; setPadding(dp(2), dp(6), 0, 0) }
-        tint(sw); sw.textSize = 13.5f
+        val modeNote = note("")
+        val sw = Switch(this).apply { text = "דרוש סיסמה"; setTextColor(fg); isChecked = needPw; setPadding(dp(2), dp(12), 0, 0) }
+        tint(sw); sw.textSize = 14f
         val field = EditText(this).apply {
-            hint = "סיסמה"; textSize = 14f; setTextColor(fg); setHintTextColor(dim); isSingleLine = true
+            hint = "סיסמה"; textSize = 15f; setTextColor(fg); setHintTextColor(dim); isSingleLine = true
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-            background = shape(chip, 12); setPadding(dp(12), dp(8), dp(12), dp(8))
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
+            background = shape(card, 14, line); setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
         }
         pwField = field
         fun paint() {
-            pwBox.visibility = if (install == 2) View.GONE else View.VISIBLE
+            modeNote.text = INSTALL_NOTES[install]
+            sw.visibility = if (install == 2) View.GONE else View.VISIBLE
             field.visibility = if (needPw && install != 2) View.VISIBLE else View.GONE
         }
         sw.setOnCheckedChangeListener { _, on -> needPw = on; paint() }
-        pwBox.addView(sw); pwBox.addView(field)
-        val choice = small(INSTALL_NAMES, listOf(true, true, true), { install }) { install = it; paint() }
+        val sec = section("התקנת אפליקציות", choice(INSTALL_NAMES, listOf(true, true, true), { install }) { install = it; paint() }, modeNote, sw, field)
         paint()
-        return rowCard("התקנות", choice, pwBox)
+        return sec
+    }
+
+    // תוכן הקובץ: mode=..., ואם יש סיסמה: salt=<hex> ו-password_sha256=<sha256(salt+password) hex>
+    private fun installerConfig(mode: String, password: String): String {
+        val sb = StringBuilder("mode=$mode\n")
+        if (password.isNotEmpty()) {
+            val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest((salt + password).toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            sb.append("salt=$salt\n").append("password_sha256=$hash\n")
+        }
+        return sb.toString()
     }
 
     private fun installText() = INSTALL_NAMES[install] + if (install != 2 && needPw) ", עם סיסמה" else ""
@@ -150,18 +143,17 @@ class CustomizationActivity : BaseActivity() {
     private fun buildSetup() {
         radio = radioNow; html = if (htmlNow) 0 else -1; store = if (storeNow) 0 else -1
         val radioOk = listOf(true, radioNow != 0, radioNow == 2)
-        val missing = { has: Boolean -> if (has) arrayOf<View>() else arrayOf<View>(note("לא קיים במכשיר")) }
-        val radioSec = rowCard("רדיו", small(listOf("ללא", "כשר", "רגיל"), radioOk, { radio }) { radio = it }, *missing(radioNow != 0))
-        val htmlSec = rowCard("מציג HTML", small(listOf("להשאיר", "למחוק"), listOf(htmlNow, htmlNow), { html }) { html = it }, *missing(htmlNow))
-        val storeSec = rowCard("חנות כשרה", small(listOf("להשאיר", "למחוק"), listOf(storeNow, storeNow), { store }) { store = it }, *missing(storeNow))
-        val ok = button("אישור (בלתי הפיך)") { confirmSetup() }
+        val radioSec = section("רדיו", choice(listOf("ללא רדיו", "רדיו כשר", "רדיו רגיל"), radioOk, { radio }) { radio = it })
+        if (radioNow == 0) radioSec.addView(note("לא קיים במכשיר"))
+        val htmlSec = section("מציג HTML", choice(listOf("להשאיר", "למחוק"), listOf(htmlNow, htmlNow), { html }) { html = it })
+        if (!htmlNow) htmlSec.addView(note("לא קיים במכשיר"))
+        val storeSec = section("חנות כשרה", choice(listOf("להשאיר", "למחוק"), listOf(storeNow, storeNow), { store }) { store = it })
+        if (!storeNow) storeSec.addView(note("לא קיים במכשיר"))
+        val ok = tv("אישור (בלתי הפיך)", 16f) { confirmSetup() }.apply { style(this, true) }
+        ok.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(22) }
         // המצלמה נפרדת מההגדרה החד-פעמית: החלפה שלה לא מסמנת את ההגדרה כ"בוצעה"
         val (camSec, swap) = cameraPart()
-        page(compactHeader(), radioSec, htmlSec, storeSec, installPart(), ok, camSec, swap)
-    }
-
-    private fun compactHeader() = header("התאמה אישית", null, "הגדרה חד-פעמית").apply {
-        (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(10)
+        page(header("התאמה אישית", null, "הגדרה חד-פעמית"), radioSec, htmlSec, storeSec, installPart(), ok, camSec, swap)
     }
 
     private fun confirmSetup() {
@@ -172,7 +164,7 @@ class CustomizationActivity : BaseActivity() {
             "רדיו: " + when { radio == radioNow -> "נשאר כמו שהוא"; radio == 0 -> "יימחק"; else -> "יוחלף ברדיו כשר" },
             "מציג HTML: " + if (!htmlNow) "לא קיים" else if (html == 1) "יימחק" else "נשאר",
             "חנות כשרה: " + if (!storeNow) "לא קיימת" else if (store == 1) "תימחק" else "נשארת",
-            "התקנות: " + installText())
+            "התקנת אפליקציות: " + installText())
         dlg().setTitle("לבצע את השינויים?")
             .setMessage("שים לב: הפעולה בלתי הפיכה.\n\n" + lines.joinToString("\n") +
                 if (radio != radioNow || (htmlNow && html == 1) || (storeNow && store == 1)) "\n\nבסיום המכשיר יופעל מחדש." else "")
@@ -188,6 +180,40 @@ class CustomizationActivity : BaseActivity() {
         assets.open(name).use { i -> FileOutputStream(f).use { o -> i.copyTo(o) } }
         return f
     }
+
+    // ---------- מודול Magisk שמכסה את תיקיות המערכת ----------
+    // מודול שמוסיף/מחליף קבצים ב-/system מכסה את התיקייה בעותק בזיכרון: שינוי שנעשה דרכו לא נשמר באמת.
+    // במקרה כזה מריצים את הפקודה במרחב פרטי שבו הכיסוי מוסר (רק לפקודה הזו), כך שהשינוי נכתב למחיצה האמיתית,
+    // והמודול ממשיך לעבוד כרגיל. אם אי אפשר — מודיעים איזה מודול מפריע.
+    private class Blocked(val modules: String) : Exception()
+    private val SYS_RE = "^(/system/priv-app|/system/app|/system/etc|/system_ext/priv-app|/system_ext/app|/system_ext/etc|" +
+        "/system/system_ext/priv-app|/system/system_ext/app|/system/system_ext/etc)(/|\$)"
+    private fun covers() = "cut -d' ' -f5 /proc/self/mountinfo | grep -E '$SYS_RE'"
+
+    private fun runSystem(cmd: String): String {
+        if (runAsRoot(covers() + " | head -1").second.isBlank()) return runAsRoot(cmd).second
+        val f = File(cacheDir, "sys_cmd.sh")
+        f.writeText(
+            // מרחב פרטי באמת (אחרת הסרת הכיסוי הייתה משפיעה על כל המכשיר) — ואם לא, עוצרים
+            "mount --make-rprivate / 2>/dev/null || mount -o rprivate / 2>/dev/null\n" +
+            "if grep -q ' shared:' /proc/self/mountinfo; then echo NS_FAIL; exit 90; fi\n" +
+            "for m in \$(${covers()} | sort -r); do umount -l \"\$m\" 2>/dev/null; done\n" +
+            "if [ -n \"\$(${covers()})\" ]; then echo NS_FAIL; exit 90; fi\n" +
+            cmd + "\n")
+        val out = runAsRoot("if command -v unshare >/dev/null 2>&1; then unshare -m sh ${q(f.path)}; else echo NS_FAIL; fi; rm -f ${q(f.path)}").second
+        if (out.contains("NS_FAIL")) throw Blocked(modules())
+        return out
+    }
+
+    // שמות המודולים הפעילים שמשנים את תיקיות המערכת
+    private fun modules() = runAsRoot("for m in /data/adb/modules/*; do [ -e \"\$m/disable\" ] && continue; " +
+        "for d in system/priv-app system/app system/etc system/system_ext system_ext; do [ -e \"\$m/\$d\" ] && { basename \"\$m\"; break; }; done; done")
+        .second.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.contains('*') }.joinToString(", ")
+
+    private fun blocked(mods: String) = dlg().setTitle("אי אפשר לשנות כרגע")
+        .setMessage("מודול Magisk" + (if (mods.isNotBlank()) " ($mods)" else "") +
+            " מכסה את תיקיות המערכת, ולכן השינוי לא יישמר. כבה את המודול, הפעל מחדש את המכשיר ונסה שוב.")
+        .setPositiveButton("סגור", null).show()
 
     private val REMOUNT = "mount -o remount,rw / 2>/dev/null; mount -o remount,rw /system 2>/dev/null; mount -o remount,rw /system_ext 2>/dev/null; "
 
@@ -216,23 +242,24 @@ class CustomizationActivity : BaseActivity() {
                 }
                 if (htmlNow && html == 1) { cmd.append("rm -rf $HTML_DIR; [ -d $HTML_DIR ] || echo H_OK; "); steps += "H_OK" to "מציג HTML" }
                 if (storeNow && store == 1) { cmd.append("rm -rf $STORE_DIR; [ -d $STORE_DIR ] || echo S_OK; "); steps += "S_OK" to "חנות כשרה" }
-                // התקנות: "פתוח" בלי סיסמה = בלי קובץ; אחרת כותבים mode ו-password
+                // התקנות: תמיד שורת mode; עם סיסמה — salt ו-password_sha256 (הסיסמה עצמה לא נשמרת).
+                // הקובץ נכתב קודם ב-filesDir, מועתק כ-root, ונבדק שהתוכן במערכת זהה (אחרת ✗ — לא "הצלחה בשקט")
                 val pw = if (install != 2 && needPw) pwField?.text?.toString()?.trim().orEmpty() else ""
-                if (install == 0 && pw.isEmpty()) cmd.append("rm -f $INSTALLER_CONF; [ -e $INSTALLER_CONF ] || echo I_OK; ")
-                else {
-                    val f = File(cacheDir, "installer_policy.conf")
-                    f.writeText("mode=${INSTALL_MODES[install]}\n" + (if (pw.isNotEmpty()) "password=$pw\n" else ""))
-                    cmd.append("cp ${q(f.path)} $INSTALLER_CONF && chmod 644 $INSTALLER_CONF && " +
-                        "{ chcon u:object_r:system_file:s0 $INSTALLER_CONF 2>/dev/null; rm -f ${q(f.path)}; echo I_OK; }; ")
-                }
+                val f = File(filesDir, "installer_policy.conf")
+                f.writeText(installerConfig(INSTALL_MODES[install], pw))
+                cmd.append("cp -f ${q(f.path)} $INSTALLER_CONF && chmod 0644 $INSTALLER_CONF && chown root:root $INSTALLER_CONF && " +
+                    "{ chcon u:object_r:system_file:s0 $INSTALLER_CONF 2>/dev/null; cmp -s ${q(f.path)} $INSTALLER_CONF && echo I_OK; }; rm -f ${q(f.path)}; ")
                 steps += "I_OK" to "התקנות"
             } catch (_: Exception) { steps += "X_FAIL" to "הכנת הקבצים" }
-            val out = if (steps.any { it.first == "X_FAIL" }) "" else runAsRoot(cmd.toString()).second
+            val out = if (steps.any { it.first == "X_FAIL" }) "" else try { runSystem(cmd.toString()) } catch (b: Blocked) {
+                runOnUiThread { p.dismiss(); blocked(b.modules) }; return@Thread
+            }
             val failed = steps.filter { !out.contains(it.first) }
             // הכול הצליח: מסמנים שההגדרה בוצעה (במחיצת המערכת — שורד איפוס) ומפעילים מחדש
-            val marked = failed.isEmpty() && runAsRoot(REMOUNT +
+            val marked = failed.isEmpty() && try { runSystem(REMOUNT +
                 "{ mkdir -p /system/etc/ezrim && touch /system/etc/ezrim/setup_done; } 2>/dev/null || touch /system_ext/etc/ezrim_setup_done; " +
-                "[ -e /system/etc/ezrim/setup_done ] || [ -e /system_ext/etc/ezrim_setup_done ] && echo D_OK").second.contains("D_OK")
+                "[ -e /system/etc/ezrim/setup_done ] || [ -e /system_ext/etc/ezrim_setup_done ] && echo D_OK; " +
+                "mount -o ro,remount /system 2>/dev/null || true").contains("D_OK") } catch (_: Blocked) { false }
             runOnUiThread {
                 // לא הוחלפה ולא נמחקה אפליקציה (רק הגדרת ההתקנות, שנקראת בכל התקנה) — בלי הפעלה מחדש
                 if (marked && steps.none { it.first != "I_OK" }) { p.dismiss(); recreate(); return@runOnUiThread }
@@ -240,7 +267,8 @@ class CustomizationActivity : BaseActivity() {
                 p.dismiss()
                 val report = steps.joinToString("\n") { (k, name) -> (if (k in failed.map { it.first }) "✗  " else "✓  ") + name }
                 dlg().setTitle("חלק מהשינויים לא בוצעו")
-                    .setMessage(if (report.isBlank()) "הפעולה נכשלה" else report)
+                    .setMessage((if (report.isBlank()) "הפעולה נכשלה" else report) +
+                        "\n\nלא ניתן היה לכתוב למחיצת המערכת. ייתכן שאין הרשאת root או שהמחיצה מוגנת מפני שינוי.")
                     .setPositiveButton("סגור") { _, _ -> recreate() }.setCancelable(false).show()
             }
         }.start()
@@ -257,15 +285,14 @@ class CustomizationActivity : BaseActivity() {
             val can = cam >= 0 && cam != camNow
             swap.isEnabled = can; swap.alpha = if (can) 1f else 0.45f
         }
-        swap = button("החלפת מצלמה") { confirmCamera() }
-        now.textSize = 12f; now.setPadding(dp(2), dp(6), 0, 0)
-        val sec = rowCard("מצלמה", small(CAMERAS, listOf(true, true), { cam }) { cam = it; paint() }, now)
+        swap = tv("החלפת מצלמה", 16f) { confirmCamera() }.apply { style(this, true) }
+        val sec = section("מצלמה", choice(CAMERAS, listOf(true, true), { cam }) { cam = it; paint() }, now)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(swap)
             addView(TextView(this@CustomizationActivity).apply {
                 text = "בהחלפה הגדרות המצלמה מתאפסות והמכשיר מופעל מחדש."
-                textSize = 12f; setTextColor(dim); gravity = Gravity.START; setPadding(dp(4), 0, dp(4), 0)
+                textSize = 13f; setTextColor(dim); gravity = Gravity.START; setPadding(dp(4), dp(12), dp(4), 0)
             })
         }
         paint()
@@ -283,9 +310,11 @@ class CustomizationActivity : BaseActivity() {
             .setPositiveButton("החלפה") { _, _ ->
                 val p = progress()
                 Thread {
-                    val ok = try { runAsRoot(REMOUNT + cameraCmd(cam)).second.contains("C_OK") } catch (_: Exception) { false }
+                    var mods: String? = null
+                    val ok = try { runSystem(REMOUNT + cameraCmd(cam)).contains("C_OK") } catch (b: Blocked) { mods = b.modules; false } catch (_: Exception) { false }
                     runOnUiThread {
                         if (ok) Thread { runAsRoot("sync; reboot") }.start()
+                        else if (mods != null) { p.dismiss(); blocked(mods!!) }
                         else { p.dismiss(); dlg().setMessage("ההחלפה נכשלה").setPositiveButton("סגור", null).show() }
                     }
                 }.start()

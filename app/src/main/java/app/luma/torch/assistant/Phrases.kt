@@ -51,6 +51,11 @@ object Phrases {
     // מילים של פקודות אחרות: "תשים טיימר", "תשים ווליום על" — לא שיר
     private val NOT_SONG = setOf("טיימר", "שעון", "מעורר", "ווליום", "עוצמה", "בהירות", "רטט", "תזכורת", "פתק", "פנס", "בלוטוס",
         "שקט", "צלצול", "התראות", "הגדרות").map { n(it) }.toSet()
+    private val FAST = setOf("צום", "הצום", "תענית", "התענית").map { n(it) }.toSet()
+    private val FAST_END = setOf("סוף", "נגמר", "נגמרת", "צאת", "יציאת", "יוצא", "יוצאת", "מסתיים", "מסתיימת", "עד").map { n(it) }.toSet()
+    private val FAST_START = setOf("מתחיל", "מתחילה", "תחילת", "נכנס", "נכנסת", "מתחילים").map { n(it) }.toSet()
+    private val NEXT = setOf("הבא", "הבאה", "הקרוב", "הקרובה", "יש", "יהיה", "תהיה").map { n(it) }.toSet()
+    private val ASK = setOf("מתי", "באיזו", "באיזה", "עד", "זמן", "שעת", "מה", "תגיד", "סוף", "תחילת").map { n(it) }.toSet()
     private val LIGHT = setOf("אור", "האור").map { n(it) }.toSet()
     private val SCREEN = setOf("מסך", "המסך", "במסך", "בהירות", "הבהירות").map { n(it) }.toSet()
     private val MORE = setOf("יותר", "תגביר", "תעלה").map { n(it) }.toSet()
@@ -59,15 +64,25 @@ object Phrases {
     fun rewrite(said: String): String {
         var w = said.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.toMutableList()
         if (w.isEmpty()) return said
-        // פועל בצורה אחרת → הצורה המוכרת (בכל מקום במשפט)
-        w = w.map { VERBS[n(it)] ?: it }.toMutableList()
         // "אפשר / תוכל" + פועל
         if (w.size > 1 && n(w[0]) in POLITE) w.removeAt(0)
         if (w.size > 2 && n(w[0]) in setOf(n("אתה"), n("את")) && n(w[1]) in setOf(n("יכול"), n("יכולה"))) { w.removeAt(0); w.removeAt(0) }
+        // פועל בצורה אחרת → הצורה המוכרת: רק פועל הפקודה (המילה הראשונה), לא בתוכן —
+        // "תזכיר לי לכבות את הגז" נשמר כמו שנאמר, לא "תכבה את הגז"
+        val vi = w.indexOfFirst { n(it) !in IntentEngine.FILLER }
+        if (vi >= 0) VERBS[n(w[vi])]?.let { w[vi] = it }
         val ns = w.map { n(it) }
         val text = w.joinToString(" ")
         val has = { set: Set<String> -> ns.any { it in set } }
         val first = ns.firstOrNull { it !in IntentEngine.FILLER } ?: return text
+
+        // שאלה על שעת הצום / התענית ("מתי מתחילה התענית", "עד מתי הצום") → ניסוח שעזר מבין כזמני היום
+        if (has(FAST) && first in ASK) {
+            if (has(FAST_END)) return "מתי צאת הצום"
+            if (has(FAST_START)) return "מתי עלות השחר של הצום"
+            // "מתי הצום" / "מתי התענית הבאה" (בלי שם של צום) — הצום הקרוב: התאריך ומתי מתחיל
+            if (ns.count { it !in IntentEngine.FILLER && it !in FAST && it !in ASK && it !in NEXT } == 0) return "מתי עלות השחר של הצום"
+        }
 
         // "אל תיתן לי לשכוח…" = תזכורת
         if (text.startsWith("אל תיתן לי לשכוח") || text.startsWith("אל תתן לי לשכוח"))

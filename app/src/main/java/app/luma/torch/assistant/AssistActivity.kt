@@ -60,6 +60,8 @@ class AssistActivity : BaseActivity(), Listen.Callback {
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        // כל עוד החלונית פתוחה — מוזיקה שמתנגנת מונמכת (כדי לשמוע את הפקודה ואת התשובה)
+        live++; Hotword.duckOn(this)
         // שורת המצב וסרגל הניווט שקופים: החלון מצייר את הרקע שלהם בעצמו (אחרת המערכת מציירת פס שחור)
         window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
@@ -251,6 +253,11 @@ class AssistActivity : BaseActivity(), Listen.Callback {
         small.text = "${Assistant.NAME} מקשיב"; big.text = text; big.textSize = 22f
     }
     override fun onFinal(text: String) { paint(); process(text, voice = true) }
+    // המיקרופון תפוס (שיחה, אפליקציה אחרת) או שהזיהוי נכשל: אומרים את זה, לא חוזרים בשקט
+    override fun onError(message: String) {
+        loading = false; paint(); answered = true; orb.big = false; big.textSize = 19f
+        small.text = ""; big.text = message
+    }
     override fun onNothing() {
         // לא נאמר כלום: רק ההקלטה נעצרת. החלונית נשארת פתוחה (נסגרת בנגיעה מחוץ לה)
         loading = false; paint()
@@ -335,6 +342,9 @@ class AssistActivity : BaseActivity(), Listen.Callback {
         try { unregisterReceiver(screenOff) } catch (_: Exception) {}
         h.removeCallbacksAndMessages(null); orb.stop(); micWave.active = false
         listen?.cancel(); Voice.stop()
+        live--; if (live <= 0) { live = 0; Hotword.duckOff(this) }   // המוזיקה חוזרת לעוצמה הרגילה
+        // החלונית נסגרה (גם אחרי פקודה שפותחת משהו, כשלא התחילה האזנה): מחזירים את ההאזנה ל"היי עזר"
+        if (!Hotword.held) Hotword.service?.resumeSoon()
         super.onDestroy()
     }
 
@@ -399,5 +409,10 @@ class AssistActivity : BaseActivity(), Listen.Callback {
             }
         }
         override fun onDetachedFromWindow() { anim.cancel(); super.onDetachedFromWindow() }
+    }
+
+    companion object {
+        // כמה חלוניות פתוחות (בפתיחה מחדש החדשה נוצרת לפני שהישנה נסגרת) — ההנמכה נגמרת רק כשהאחרונה נסגרת
+        private var live = 0
     }
 }

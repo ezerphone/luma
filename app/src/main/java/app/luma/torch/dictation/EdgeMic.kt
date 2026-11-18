@@ -44,6 +44,9 @@ class EdgeMic(private val c: Context) {
         private val icon = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
         private val iconStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
         private var t = 0f
+        private val blurs = arrayOfNulls<BlurMaskFilter>(17)
+        private var grad: LinearGradient? = null
+        private var gradTop = Float.NaN
         private val anim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 1600; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE
             addUpdateListener { t = it.animatedValue as Float; invalidate() }
@@ -59,10 +62,13 @@ class EdgeMic(private val c: Context) {
             // הזוהר: נושם לאט
             glow.shader = null
             glow.color = teal; glow.alpha = (70 + 70 * t).toInt()
-            glow.maskFilter = BlurMaskFilter(dp(10f + 6f * t), BlurMaskFilter.Blur.NORMAL)
+            // מסנני הטשטוש נוצרים פעם אחת (17 שלבים) ולא בכל פריים — אותו מראה, פחות עבודה
+            val bi = Math.round(t * 16)
+            glow.maskFilter = blurs[bi] ?: BlurMaskFilter(dp(10f + 6f * bi / 16f), BlurMaskFilter.Blur.NORMAL).also { blurs[bi] = it }
             cv.drawRoundRect(RectF(w - lw - dp(4f), top, w + dp(4f), top + lh), lw, lw, glow)
             // הקו עצמו, צמוד לקצה
-            line.shader = LinearGradient(0f, top, 0f, top + lh, intArrayOf(blue, teal, blue), null, Shader.TileMode.CLAMP)
+            if (gradTop != top) { gradTop = top; grad = LinearGradient(0f, top, 0f, top + lh, intArrayOf(blue, teal, blue), null, Shader.TileMode.CLAMP) }
+            line.shader = grad
             cv.drawRoundRect(RectF(w - lw, top, w + lw, top + lh), lw, lw, line)
             // התווית "מקשיב" עם אייקון מיקרופון
             val label = "מקשיב"

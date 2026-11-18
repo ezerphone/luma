@@ -83,17 +83,22 @@ class BtAddressActivity : BaseActivity() {
         }
         working = true; applyBtn.alpha = 0.5f
         show("מבצע שינוי…", dim)
-        Torch.btMac = mac
-        // המאק עבר אימות מלא (הקסדצימל ונקודתיים בלבד), לכן בטוח להכניס אותו לפקודה
+        // המאק עבר אימות מלא (הקסדצימל ונקודתיים בלבד), לכן בטוח להכניס אותו לפקודה.
+        // אחרי השינוי קוראים את הערך בחזרה (שלא נגיד "הוגדרה" כשלא), ומפעילים מחדש את הבלוטוס רק אם הוא היה דלוק
         val cmd = "setprop persist.service.bdroid.bdaddr \"$mac\"; " +
-            "(resetprop ro.boot.btmacaddr \"$mac\" 2>/dev/null || setprop ro.boot.btmacaddr \"$mac\"); " +
-            "svc bluetooth disable; sleep 2; svc bluetooth enable"
+            "(resetprop ro.boot.btmacaddr \"$mac\" 2>/dev/null || setprop ro.boot.btmacaddr \"$mac\" 2>/dev/null); " +
+            "[ \"$(getprop persist.service.bdroid.bdaddr)\" = \"$mac\" ] || exit 3; " +
+            "if [ \"$(settings get global bluetooth_on)\" = \"1\" ]; then svc bluetooth disable; sleep 2; svc bluetooth enable; echo BT_RESTARTED; fi"
         Thread {
             val (code, out) = runAsRoot(cmd)
             runOnUiThread {
                 working = false; applyBtn.alpha = 1f
                 when {
-                    code == 0 -> show("הכתובת הוגדרה ל-$mac והבלוטוס הופעל מחדש. אם הכתובת לא השתנתה, הפעל מחדש את המכשיר.", acc)
+                    code == 0 -> {
+                        Torch.btMac = mac
+                        if (out.contains("BT_RESTARTED")) show("הכתובת הוגדרה ל-$mac והבלוטוס הופעל מחדש. אם הכתובת לא השתנתה, הפעל מחדש את המכשיר.", acc)
+                        else show("הכתובת הוגדרה ל-$mac. היא תיכנס לשימוש כשתדליק את הבלוטוס. אם הכתובת לא השתנתה, הפעל מחדש את המכשיר.", acc)
+                    }
                     out.contains("not found", true) || out.contains("denied", true) || code == -1 ->
                         show("לא נמצאה גישת root או שהיא נדחתה. אשר הרשאת root לאפליקציה ונסה שוב.", warnC)
                     else -> show("הפעולה נכשלה. ייתכן שהמכשיר לא תומך בשינוי כזה.", warnC)

@@ -13,6 +13,10 @@ object RootShell {
     @Volatile private var checked = false   // נבדק בכניסה הנוכחית
     @Volatile private var ok = false        // יש root
     private var plainSu = false             // אם "su --mount-master" לא נתמך — su רגיל
+    // שומר זמן: פקודה שנתקעת (pm שלא עונה וכד') נעצרת אחרי זמן קצוב, כדי שלא תחסום את כל פעולות ה-root באפליקציה
+    private val timer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { Thread(it, "root-timeout").apply { isDaemon = true } }
+    private const val TIMEOUT_SEC = 120L      // פקודה רגילה (העתקה, התקנת קול וכד')
+    private const val CHECK_TIMEOUT_SEC = 30L // בדיקת root בכניסה
 
     // נקרא בכל כניסה לעזרים: הבדיקה היחידה של root
     fun warmUp() {
@@ -20,11 +24,14 @@ object RootShell {
         Thread { hasRoot() }.start()
     }
 
+    // הבדיקה נכשלה (אין root / נדחה / Magisk עוד לא היה מוכן)
+    val failed get() = checked && !ok
+
     // יש root? (נבדק פעם אחת בכניסה; אחר כך מחזיר את התוצאה השמורה)
     @Synchronized
     fun hasRoot(): Boolean {
         if (checked) return ok
-        val (code, out) = exec("id")
+        val (code, out) = exec("id", timeoutSec = CHECK_TIMEOUT_SEC)
         ok = code == 0 && out.contains("uid=0")
         checked = true
         return ok
@@ -58,9 +65,13 @@ object RootShell {
         } catch (_: Exception) { false }
     }
 
-    private fun exec(cmd: String, retry: Boolean = true): Pair<Int, String> {
+    private fun exec(cmd: String, retry: Boolean = true, timeoutSec: Long = TIMEOUT_SEC): Pair<Int, String> {
         if (!alive() && !open()) return -1 to "su not found"
         val marker = "__EZRIM_END_${System.nanoTime()}__"
+        val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+        val p = proc
+        // עבר הזמן: סוגרים את המעטפת — הקריאה למטה משתחררת, והמעטפת נפתחת מחדש בפקודה הבאה
+        val watchdog = timer.schedule({ timedOut.set(true); try { p?.destroy() } catch (_: Exception) {} }, timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
         return try {
             // הפקודה רצה בתת-מעטפת: גם exit או שגיאה בתוכה לא סוגרים את חיבור ה-root
             w!!.write("( $cmd\n) < /dev/null\nrc=\$?\necho\necho \"$marker\$rc\"\n")
@@ -75,13 +86,17 @@ object RootShell {
             code to sb.toString().trim()
         } catch (e: Exception) {
             close()
+            // נעצרה בגלל זמן: לא מריצים אותה שוב (היא אולי עוד רצה, או כבר עשתה חלק)
+            if (timedOut.get()) return -1 to "timeout"
             // המעטפת נסגרה: אם זה עוד לפני שהיה root — אולי "--mount-master" לא נתמך; מנסים פעם אחת עם su רגיל.
             // אם כבר היה root — פשוט פותחים מחדש בשקט
             if (retry) {
-                if (!ok && !plainSu) { plainSu = true; return exec(cmd, false) }
-                if (ok) return exec(cmd, false)
+                if (!ok && !plainSu) { plainSu = true; return exec(cmd, false, timeoutSec) }
+                if (ok) return exec(cmd, false, timeoutSec)
             }
             -1 to (e.message ?: "denied")
+        } finally {
+            watchdog.cancel(false)
         }
     }
 }

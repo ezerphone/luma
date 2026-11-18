@@ -57,6 +57,36 @@ object Zmanim {
 
     private fun hm(t: LocalDateTime?) = t?.let { Assistant.hm(it) } ?: "?"
 
+    // הצום הקרוב (או של היום, אם עוד לא נגמר). יום כיפור ותשעה באב מתחילים בשקיעה של הערב שלפני,
+    // שאר הצומות בעלות השחר; כולם נגמרים בצאת הכוכבים. התאריכים כולל הדחיות (HebCal.holiday)
+    private val FASTS = listOf("gedalia", "kippur", "tevet10", "esther", "tammuz17", "av9")
+    private fun fast(now: LocalDateTime, cy: City, start: Boolean): String {
+        val today = now.toLocalDate()
+        val (key, day) = FASTS.mapNotNull { k ->
+            var d = HebCal.nextHoliday(k, today)
+            if (d == today && tzeit(today, cy)?.isBefore(now) == true) d = HebCal.nextHoliday(k, today.plusDays(1))
+            d?.let { k to it }
+        }.minByOrNull { it.second } ?: return "לא מצאתי את הצום הבא"
+        val name = HebCal.HOLIDAY_NAMES[key]!!
+        val evening = key == "kippur" || key == "av9"
+        val diff = java.time.temporal.ChronoUnit.DAYS.between(today, day).toInt()
+        val dayText = when (diff) { 0 -> "היום"; 1 -> "מחר"; else -> "ב${day.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale("he"))}" } +
+            " (${HebCal.format(day)})"
+        val head = if (diff == 0) name else "הצום הבא: $name, $dayText"
+        return if (start) {
+            if (evening) {
+                val eve = sunset(day.minusDays(1), cy)
+                val w = when {
+                    diff == 0 -> "התחיל אתמול"
+                    diff == 1 && eve?.isBefore(now) == true -> "התחיל הערב"
+                    diff == 1 -> "מתחיל הערב"
+                    else -> "מתחיל בערב שלפני"
+                }
+                "$head — $w בשקיעה, ב-${hm(eve)}"
+            } else "$head — " + (if (diff == 0) "התחיל" else "מתחיל") + " בעלות השחר, ב-${hm(alot(day, cy))}"
+        } else "$head — נגמר בצאת הכוכבים, ב-${hm(tzeit(day, cy))}"
+    }
+
     fun answer(c: Context, zman: String, dayOffset: Int): String {
         val cy = city(c)
         val now = LocalDateTime.now()
@@ -79,8 +109,10 @@ object Zmanim {
             "mincha" -> "מנחה גדולה $which ב-${hm(hour(d, cy, 6.5))}"
             "mincha_ketana" -> "מנחה קטנה $which ב-${hm(hour(d, cy, 9.5))}"
             "plag" -> "פלג המנחה $which ב-${hm(hour(d, cy, 10.75))}"
-            "fast_start" -> "תחילת הצום (עלות השחר) $which ב-${hm(alot(d, cy))}"
-            "fast_end" -> "סוף הצום (צאת הכוכבים) $which ב-${hm(tzeit(d, cy))}"
+            "fast_start", "fast_end" -> fast(now, cy, zman == "fast_start")
+            "tzeit" -> "צאת הכוכבים $which ב-${hm(tzeit(d, cy))}"
+            "exit" -> if (now.dayOfWeek == DayOfWeek.FRIDAY || now.dayOfWeek == DayOfWeek.SATURDAY) "צאת השבת ב-${hm(tzeit(saturday, cy))}"
+                      else "צאת הכוכבים $which ב-${hm(tzeit(d, cy))}"
             else -> "זמני $which: זריחה ${hm(sunrise(d, cy))}, סוף קריאת שמע ${hm(hour(d, cy, 3.0))}, חצות ${hm(hour(d, cy, 6.0))}, " +
                     "שקיעה ${hm(sunset(d, cy))}, צאת הכוכבים ${hm(tzeit(d, cy))}"
         }

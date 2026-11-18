@@ -64,7 +64,7 @@ object Extras {
             val w = t.norm[i]
             when {
                 w.isBlank() || w in IntentEngine.FILLER -> i++
-                w.trimStart('ב', 'ל', 'ו').toDoubleOrNull() != null -> i++
+                w.trimStart('ב', 'ל', 'ו', 'מ').toDoubleOrNull() != null -> i++
                 t.number(i) != null -> i += t.number(i)!!.second
                 w in PLUS || w in MINUS || w in TIMES || w in DIV || w in PERCENT_OF -> i++
                 else -> return false
@@ -80,7 +80,7 @@ object Extras {
         var i = 0; var pendingPercent = false
         while (i < t.norm.size) {
             val w = t.norm[i]
-            val dec = w.trimStart('ב', 'ל', 'ו').toDoubleOrNull()
+            val dec = w.trimStart('ב', 'ל', 'ו', 'מ').toDoubleOrNull()   // "20 אחוז מ-150"
             val num = dec?.let { it to 1 } ?: t.number(i)?.let { it.first.toDouble() to it.second }
             when {
                 num != null -> {
@@ -114,10 +114,13 @@ object Extras {
     }
 
     // ---------- המרת יחידות ----------
-    private data class Unt(val name: String, val kind: String, val f: Double)
+    private data class Unt(val name: String, val kind: String, val f: Double, val plural: String = name)
     private val UNITS: Map<String, Unt> by lazy {
         val m = HashMap<String, Unt>()
-        fun u(kind: String, f: Double, name: String, vararg words: String) { for (w in listOf(*words, name)) m[n(w)] = Unt(name, kind, f) }
+        fun u(kind: String, f: Double, name: String, vararg words: String) {
+            val pl = words.firstOrNull { it.endsWith("ים") || it.endsWith("ות") } ?: name
+            for (w in listOf(*words, name)) m[n(w)] = Unt(name, kind, f, pl)
+        }
         u("len", 0.001, "מילימטר", "מילימטרים", "ממ", "מ״מ")
         u("len", 0.01, "סנטימטר", "סנטימטרים", "סמ", "ס״מ", "סנטי")
         u("len", 1.0, "מטר", "מטרים")
@@ -167,13 +170,15 @@ object Extras {
         }
         val v = value ?: 1.0
         if (units.size < 2) return Assistant.Reply("ממה למה להמיר? למשל: כמה זה 5 מייל בקילומטרים")
-        val (a, b) = units[0] to units[1]
+        // בלי מספר ("כמה שעות ביום"): ממירים 1 מהיחידה השנייה לראשונה — "יום אחד = 24 שעות"
+        val (a, b) = if (value == null) units[1] to units[0] else units[0] to units[1]
         if (a.kind != b.kind) return Assistant.Reply("אי אפשר להמיר ${a.name} ל${b.name}")
         val r = if (a.kind == "temp") {
             val c = when (a.f) { 0.0 -> v; 1.0 -> (v - 32) * 5 / 9; else -> v - 273.15 }
             when (b.f) { 0.0 -> c; 1.0 -> c * 9 / 5 + 32; else -> c + 273.15 }
         } else v * a.f / b.f
-        return Assistant.Reply("${fmt(v)} ${a.name} = ${fmt(r)} ${b.name}")
+        fun nm(u: Unt, x: Double) = if (x == 1.0) u.name else u.plural
+        return Assistant.Reply("${fmt(v)} ${nm(a, v)} = ${fmt(r)} ${nm(b, r)}")
     }
 
     // ---------- לוח שנה ----------
@@ -280,7 +285,10 @@ object Extras {
     }
 
     fun type(c: Context, said: String): Assistant.Reply {
-        val text = rest(said).ifBlank { return Assistant.Reply("מה לכתוב?") }
+        // מורידים רק את מילות הפקודה שבהתחלה ("תכתוב", "בבקשה"…) — הטקסט עצמו נכתב בדיוק כמו שנאמר
+        val words = said.split(' ').filter { it.isNotBlank() }
+        val start = words.indexOfFirst { n(it) !in SCREEN_WORDS && n(it) !in IntentEngine.FILLER }
+        val text = (if (start < 0) "" else words.drop(start).joinToString(" ")).ifBlank { return Assistant.Reply("מה לכתוב?") }
         return screen("כותב: $text") { s ->
             val f = focused(s)
             if (f == null) { toast(c, "אין שדה כתיבה פתוח"); return@screen }

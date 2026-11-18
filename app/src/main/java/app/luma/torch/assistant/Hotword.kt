@@ -57,16 +57,35 @@ object Hotword {
         } catch (_: Exception) {}
     }
 
+    // כשעזר מקשיב לפקודה / מדבר: המוזיקה מונמכת (לא נעצרת), ואחר כך חוזרת לעוצמה הרגילה
+    private var duck: android.media.AudioFocusRequest? = null
+    fun duckOn(c: Context) {
+        if (duck != null) return
+        try {
+            val r = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build()).build()
+            if (c.getSystemService(android.media.AudioManager::class.java).requestAudioFocus(r) == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED) duck = r
+        } catch (_: Exception) {}
+    }
+    fun duckOff(c: Context) {
+        val r = duck ?: return; duck = null
+        try { c.getSystemService(android.media.AudioManager::class.java).abandonAudioFocusRequest(r) } catch (_: Exception) {}
+    }
+
     fun hold() { holds++; service?.pauseListening() }
     fun release() { if (holds > 0) holds--; if (holds == 0) service?.resumeSoon() }
     val held get() = holds > 0
 
-    // מפעיל / עוצר את השירות לפי ההגדרה (נקרא מההגדרות, מפתיחת עזרים ומאתחול)
+    fun hasMic(c: Context) = c.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    // מפעיל / עוצר את השירות לפי ההגדרה (נקרא מההגדרות, מפתיחת עזרים ומאתחול).
+    // בלי הרשאת מיקרופון השירות לא עולה (אחרת הוא "מקשיב" בלי לשמוע ומנסה שוב בלי סוף)
     fun sync(c: Context) {
         if (enabled(c)) allowOverlay(c)
         val i = Intent(c, HotwordService::class.java)
         try {
-            if (enabled(c) && ModelLocator.isInstalled()) c.startForegroundService(i) else c.stopService(i)
+            if (enabled(c) && ModelLocator.isInstalled() && hasMic(c)) c.startForegroundService(i) else c.stopService(i)
         } catch (_: Exception) {}
     }
 }
@@ -94,6 +113,16 @@ class HotwordService : Service() {
     private var woke = false
     private var lastText = ""
     private var wakeWords = 0
+    private var echo = false   // ההאזנה הנוכחית עם ביטול הד (כי מתנגנת מוזיקה)
+    private fun musicOn() = try { getSystemService(android.media.AudioManager::class.java).isMusicActive } catch (_: Exception) { false }
+    // מוזיקה התחילה / נגמרה: מתחילים את ההאזנה מחדש במצב המתאים (עם ביטול הד רק כשצריך — בלעדיו הזיהוי מעט טוב יותר)
+    private val musicCheck = object : Runnable {
+        override fun run() {
+            if (!mine) return
+            if (!woke && musicOn() != echo) { mine = false; engine.cancel(); listen(); return }
+            h.postDelayed(this, 3000)
+        }
+    }
     // אחרי "היי עזר": פותחים את החלונית; אם נאמרה פקודה באותו משפט — היא נשלחת ישר לביצוע
     private val fire = Runnable {
         if (!woke) return@Runnable
@@ -107,8 +136,10 @@ class HotwordService : Service() {
             getSystemService(android.os.PowerManager::class.java).newWakeLock(
                 android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP, "luma:hotword").acquire(3000)
         } catch (_: Exception) {}
-        startActivity(Intent(this, AssistActivity::class.java).putExtra("q", q).putExtra("hotword", true).putExtra("token", Hotword.token)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        try {
+            startActivity(Intent(this, AssistActivity::class.java).putExtra("q", q).putExtra("hotword", true).putExtra("token", Hotword.token)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        } catch (_: Exception) { Hotword.duckOff(this) }
     }
     private val power = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) { charging = isCharging(); if (shouldListen()) resumeSoon() else pauseListening() }
@@ -159,8 +190,11 @@ class HotwordService : Service() {
     fun resumeSoon() { h.removeCallbacks(restart); h.postDelayed(restart, 800) }
 
     private fun listen() {
+        // ההרשאה בוטלה בזמן שהשירות רץ: עוצרים (לא מנסים שוב כל כמה שניות)
+        if (!Hotword.hasMic(this)) { stopSelf(); return }
         if (!shouldListen() || mine) return
         if (engine.state() != "ready" || engine.isListening) { engine.warm(); h.postDelayed(restart, 1500); return }
+        val echoNow = musicOn()
         mine = engine.start(object : SpeechEngine.Session {
             override fun onText(text: String) {
                 val t = IntentEngine.n(text)
@@ -168,13 +202,15 @@ class HotwordService : Service() {
                 val m = wake.find(t)
                 if (m != null) {
                     woke = true; lastText = text; wakeWords = t.substring(0, m.range.last + 1).split(' ').count { it.isNotEmpty() }
+                    Hotword.duckOn(this@HotwordService)   // מנמיכים מוזיקה, כדי לשמוע את הפקודה
                     beep()
                     h.postDelayed(fire, 1200); h.postDelayed(fireMax, 4000)  // שקט של 1.2 שנ' אחרי הפקודה, או 4 שנ' לכל היותר
                 } else if (t.length > 40) engine.resetTranscript() // לא צוברים טקסט ארוך ברקע
             }
             override fun onFinished() { mine = false; resumeSoon() }
             override fun onError(message: String) { mine = false; h.postDelayed(restart, 5000) }
-        })
-        if (!mine) h.postDelayed(restart, 1500)
+        }, echoNow)
+        echo = echoNow
+        if (!mine) h.postDelayed(restart, 1500) else { h.removeCallbacks(musicCheck); h.postDelayed(musicCheck, 3000) }
     }
 }

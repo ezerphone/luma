@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.media.audiofx.AcousticEchoCanceler;
 import android.os.Handler;
 import android.os.Build;
 import android.os.Looper;
@@ -95,11 +96,17 @@ public final class SpeechEngine {
             }
         }
     }
-    public boolean start(Session listener) {
+    public boolean start(Session listener) { return start(listener, false); }
+    /** echoCancel: הקלטה עם ביטול הד (מה שהרמקול מנגן מוחסר מהמיקרופון) — ל"היי עזר" בזמן שמוזיקה מתנגנת */
+    public boolean start(Session listener, boolean echoCancel) {
         if (!wantLoaded || !state.equals("ready") || listening) return false;
         session=listener; int token=++generation; listening=true; state("listening");
-        worker.execute(() -> capture(token)); return true;
+        worker.execute(() -> capture(token, echoCancel)); return true;
     }
+    /** ההקלטה הנוכחית (כולל בזמן הפענוח הסופי) שייכת ל-listener הזה */
+    public boolean owns(Session listener) { return listener!=null && session==listener; }
+    /** מבטל רק אם ההקלטה שייכת ל-listener (המקלדת לא מבטלת הקלטה של העוזר או של "היי עזר") */
+    public void cancel(Session listener) { if (owns(listener)) cancel(); }
     public void stop() { if (listening) { listening=false; state("finishing"); } }
     public void cancel() { generation++; session=null; stop(); }
     public void close() {
@@ -112,11 +119,25 @@ public final class SpeechEngine {
         main.post(() -> { if(token==generation && revision==transcriptRevision && session!=null) session.onText(text); });
     }
     private static String join(String a,String b) { return a.isEmpty()?b:b.isEmpty()?a:a+" "+b; }
-    private void captureFailed(int token) {
+    public static final String MIC_BUSY="המיקרופון תפוס כרגע", RECOGNITION_FAILED="הזיהוי נכשל, נסה שוב";
+    private void captureFailed(int token, boolean mic) {
         main.post(() -> { if(token==generation && session!=null) { Session failed=session; session=null;
-            failed.onError("המיקרופון לא זמין. בדוק את ההרשאה ונסה שוב."); } });
+            failed.onError(mic?MIC_BUSY:RECOGNITION_FAILED); } });
     }
-    private void capture(int token) {
+    private static boolean micError(Throwable e) {
+        return e instanceof SecurityException || (e.getMessage()!=null && e.getMessage().contains("icrophone"));
+    }
+    private AudioRecord openMic(int size, boolean echoCancel) {
+        int buf=Math.max(size*2,64000);
+        if(echoCancel) {
+            AudioRecord a=new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,buf);
+            if(a.getState()==AudioRecord.STATE_INITIALIZED) return a;
+            a.release();
+        }
+        return new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,buf);
+    }
+    private void capture(int token, boolean echoCancel) {
+        AcousticEchoCanceler aec=null;
         AudioRecord audio=null; OnlineStream stream=null; String committed="", previous="";
         int revision=transcriptRevision;
         try {
@@ -125,10 +146,14 @@ public final class SpeechEngine {
                 throw new SecurityException("Microphone permission revoked");
             int size=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             if(size<=0) throw new IllegalStateException("Unsupported microphone");
-            audio=new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,16000,AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,Math.max(size*2,64000));
+            audio=openMic(size, echoCancel);
             if(audio.getState()!=AudioRecord.STATE_INITIALIZED) throw new IllegalStateException("Microphone unavailable");
+            if(echoCancel && AcousticEchoCanceler.isAvailable()) {
+                try { aec=AcousticEchoCanceler.create(audio.getAudioSessionId()); if(aec!=null) aec.setEnabled(true); } catch(Throwable ignored) { aec=null; }
+            }
             stream=recognizer.createStream(configuredBeam?RecognitionHints.snapshot(context).hotwords:""); audio.startRecording(); short[] pcm=new short[2560];
+            // אפליקציה אחרת (שיחה, הקלטה) מחזיקה את המיקרופון
+            if(audio.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING) throw new IllegalStateException("Microphone busy");
             float[] full=new float[pcm.length];
             while(listening && token==generation) {
                 int count=Build.VERSION.SDK_INT>=23?audio.read(pcm,0,pcm.length,AudioRecord.READ_BLOCKING):audio.read(pcm,0,pcm.length);
@@ -165,13 +190,13 @@ public final class SpeechEngine {
             while(recognizer.isReady(stream)) recognizer.decode(stream);
             text(token,revision,join(committed,recognizer.getResult(stream).getText().trim()));
             main.post(() -> { if(token==generation && session!=null) { Session done=session; session=null; done.onFinished(); } });
-        } catch(SecurityException denied) {
-            // Permission may be revoked after the initial self-UID check.
-            captureFailed(token);
         } catch(Throwable error) {
-            captureFailed(token);
+            // הרשאה שבוטלה / מיקרופון תפוס — "המיקרופון תפוס"; כל השאר (מודל, פענוח, מילון) — "הזיהוי נכשל"
+            android.util.Log.e("LumaDictation","capture failed",error);
+            captureFailed(token, micError(error));
         } finally {
             if(token==generation) listening=false; // לא מכבים הקלטה חדשה שהתחילה בזמן שזו הסתיימה
+            if(aec!=null) { try { aec.release(); } catch(Throwable ignored) {} }
             if(audio!=null) { try { audio.stop(); } catch(Exception ignored) {} audio.release(); }
             if(stream!=null) stream.release(); reconcile();
         }

@@ -46,7 +46,16 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
     private var eaten = false        // כבר הוסרו בהכתבה הנוכחית
     private var freshSegment = false // אחרי מחיקה בזמן הקלטה: מחשבים את הרווח מחדש בטקסט הבא
     private var composing = false    // יש כרגע טקסט בהרכבה שהמקלדת הזו כתבה
-    private var ownEdit = false      // השינוי בשדה בא מהמקלדת עצמה (לא מעריכה של המשתמש)
+    private var lastComposed = ""    // הטקסט האחרון שהמקלדת כתבה בהרכבה (לזיהוי עדכון ישן של הסמן)
+    private var kbSession: SpeechEngine.Session? = null   // ההקלטה של המקלדת (המנוע משותף עם העוזר ו"היי עזר")
+    private var lastTextAt = 0L
+    // הקלטה בלי טקסט חדש 30 שניות — נעצרת (לא משאירים מיקרופון פתוח סתם)
+    private val idleStop = object : Runnable {
+        override fun run() {
+            if (!engine.owns(kbSession) || !engine.isListening) return
+            if (System.currentTimeMillis() - lastTextAt >= 30_000) engine.stop() else main.postDelayed(this, 5_000)
+        }
+    }
     private var hotHeld = false
     private var autoStart = false    // פתיחת המקלדת מתחילה להקשיב מיד; אם המודל עוד נטען, ממתינים לו
 
@@ -67,7 +76,8 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
     private fun canDelete() = !password && engine.state() != "finishing"
 
     private fun deleteOnce() {
-        if (engine.isListening) {
+        // רק אם יש טקסט בהרכבה: מילה שנאמרה ועוד לא הופיעה לא הולכת לאיבוד, ובהחזקת המחיקה מאפסים פעם אחת בלבד
+        if (engine.owns(kbSession) && engine.isListening && composing) {
             // מקבעים את מה שהוכתב עד עכשיו, כדי שהמחיקה תפעל על טקסט אמיתי ולא על טקסט בהרכבה,
             // ומאפסים את התמלול כדי שההשערה הבאה לא תחזיר את מה שנמחק
             composing = false
@@ -218,7 +228,9 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
         autoStart = false
         main.removeCallbacks(deleteRepeat)
         engine.remove(this)
-        if (engine.isListening) engine.cancel()
+        // מבטלים רק את ההקלטה של המקלדת (לא של העוזר), גם אם היא כבר בסיום — שהטקסט הסופי לא ייכתב שוב או לשדה אחר
+        engine.cancel(kbSession); kbSession = null; main.removeCallbacks(idleStop)
+        composing = false
         currentInputConnection?.finishComposingText()
         if (PushToTalk.keyboard === this) PushToTalk.keyboard = null
         if (hotHeld) { hotHeld = false; app.luma.torch.assistant.Hotword.release() }
@@ -231,13 +243,20 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
     // כדי שההשערה הבאה לא תחזיר את מה שנמחק
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
-        if (ownEdit) { ownEdit = false; return }
-        if (!engine.isListening || !composing) return
+        if (!engine.owns(kbSession)) return
+        // הסמן זז לפני שהופיעה מילה: את הרווח שלפני המילה מחשבים מחדש במקום החדש
+        if (!composing) { freshSegment = true; return }
         val gone = candidatesStart < 0
-        val moved = !gone && (newSelStart != newSelEnd || newSelEnd != candidatesEnd)
+        var moved = !gone && (newSelStart != newSelEnd || newSelEnd != candidatesEnd)
+        // עדכון ישן (מלפני הכתיבה האחרונה שלנו): אם בשדה עדיין מופיע בדיוק מה שכתבנו והסמן בסופו — זו לא עריכה
+        if (moved) {
+            val ic = currentInputConnection
+            val before = ic?.getTextBeforeCursor(lastComposed.length, 0)?.toString()
+            if (lastComposed.isNotEmpty() && before == lastComposed && ic.getSelectedText(0).isNullOrEmpty()) moved = false
+        }
         if (gone || moved) {
             composing = false
-            if (moved) currentInputConnection?.finishComposingText()
+            currentInputConnection?.finishComposingText()
             engine.resetTranscript()
             freshSegment = true
         }
@@ -276,8 +295,9 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
         // אם התו שלפני הסמן אינו רווח, מוסיפים רווח לפני המילים החדשות
         readBefore(ic)
         freshSegment = false
-        val ok = engine.start(object : SpeechEngine.Session {
+        val session = object : SpeechEngine.Session {
             override fun onText(text: String) {
+                lastTextAt = System.currentTimeMillis()
                 val p = DictationPrefs.prefs(this@VoiceKeyboardService)
                 val body = Punctuation.process(text, p.getBoolean("auto_punct", true), p.getBoolean("voice_commands", true))
                 val ic = currentInputConnection ?: return
@@ -294,16 +314,20 @@ class VoiceKeyboardService : InputMethodService(), SpeechEngine.Observer, PushTo
                     eaten -> " " // ההשערה השתנתה ממילת פיסוק למילה רגילה: מחזירים את הרווח שנמחק
                     else -> prefix
                 }
-                ownEdit = true
-                ic.setComposingText(if (body.isEmpty()) "" else pre + body, 1)
+                val out = if (body.isEmpty()) "" else pre + body
+                ic.setComposingText(out, 1)
+                lastComposed = out
                 composing = body.isNotEmpty()
             }
-            override fun onFinished() { composing = false; currentInputConnection?.finishComposingText(); render(); main.post { PushToTalk.done(); render() } }
+            override fun onFinished() { kbSession = null; composing = false; currentInputConnection?.finishComposingText(); render(); main.post { PushToTalk.done(); render() } }
             override fun onError(message: String) {
-                composing = false
-                currentInputConnection?.finishComposingText(); note = "שגיאת מיקרופון"; render(); main.post { PushToTalk.done() }
+                kbSession = null; composing = false
+                // "המיקרופון תפוס כרגע" / "הזיהוי נכשל, נסה שוב"
+                currentInputConnection?.finishComposingText(); note = message; render(); main.post { PushToTalk.done() }
             }
-        })
+        }
+        val ok = engine.start(session)
+        if (ok) { kbSession = session; lastTextAt = System.currentTimeMillis(); main.removeCallbacks(idleStop); main.postDelayed(idleStop, 5_000) }
         if (!ok) { note = "המודל עדיין נטען"; render() }
     }
 

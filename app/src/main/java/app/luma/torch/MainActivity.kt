@@ -77,19 +77,33 @@ class MainActivity : BaseActivity() {
         )
         // כתובת בלוטוס והתאמה אישית דורשות root; הסתרת אייקונים דורשת הרשאת מערכת (priv-app),
         // ונבדקת ישירות ללא צורך ב-root. בהגדרות מערכת כל פריט מנוטרל בנפרד אם חסרה לו הרשאה
-        checkRoot(listOf(btCard, custCard))
+        rootCards = listOf(btCard, custCard)
+        checkRoot(rootCards)
         checkPerm(hideCard, "android.permission.CHANGE_COMPONENT_ENABLED_STATE")
+    }
+
+    private var rootCards: List<View> = emptyList()
+    private val NEEDS_ROOT = " · דורש root"
+
+    // חוזרים למסך הראשי (מתוך מסך אחר באפליקציה או מבחוץ): אם הבדיקה בכניסה נכשלה — בודקים שוב
+    override fun onRestart() {
+        super.onRestart()
+        if (RootShell.failed) { RootShell.warmUp(); checkRoot(rootCards) }
     }
 
     // מאפיר ומנטרל כרטיסים שדורשים root, כשאין במכשיר הרשאת root
     private fun checkRoot(rootCards: List<View>) {
         Thread {
-            val ok = RootShell.hasRoot() // התוצאה של הבדיקה היחידה בכניסה
+            val ok = RootShell.hasRoot() // התוצאה של הבדיקה בכניסה
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 rootCards.forEach {
                     it.alpha = if (ok) 1f else 0.4f; it.isEnabled = ok
                     // "דורש root" מופיע רק כשאין root
-                    if (!ok) ((it as? ViewGroup)?.getChildAt(1) as? ViewGroup)?.getChildAt(1)?.let { t -> (t as? TextView)?.append(" · דורש root") }
+                    ((it as? ViewGroup)?.getChildAt(1) as? ViewGroup)?.getChildAt(1)?.let { t -> (t as? TextView)?.let { tv ->
+                        val base = tv.text.toString().removeSuffix(NEEDS_ROOT)
+                        tv.text = if (ok) base else base + NEEDS_ROOT
+                    } }
                 }
             }
         }.start()

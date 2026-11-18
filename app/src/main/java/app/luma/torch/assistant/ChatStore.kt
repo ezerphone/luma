@@ -12,9 +12,20 @@ object ChatStore {
 
     private fun dir(c: Context) = File(c.filesDir, "chats").also { it.mkdirs() }
 
+    // שומרים עד 200 שיחות (בלי הארכיון — את מה שהועבר לארכיון לא מוחקים לבד); הישנות ביותר נמחקות
+    private const val KEEP = 200
+
+    // כל השיחות (רגילות וארכיון), מהחדשה לישנה. נקרא ברקע
+    fun all(c: Context): List<Chat> {
+        val chats = dir(c).listFiles { f -> f.name.endsWith(".json") }.orEmpty()
+            .mapNotNull { load(c, it.nameWithoutExtension) }.filter { it.msgs.isNotEmpty() }.sortedByDescending { it.updated }
+        val extra = chats.filter { !it.archived }.drop(KEEP)
+        extra.forEach { delete(c, it.id) }
+        return if (extra.isEmpty()) chats else chats - extra.toSet()
+    }
+
     // השיחות הרגילות, או (archived = true) השיחות שבארכיון
-    fun list(c: Context, archived: Boolean = false): List<Chat> = dir(c).listFiles { f -> f.name.endsWith(".json") }.orEmpty()
-        .mapNotNull { load(c, it.nameWithoutExtension) }.filter { it.msgs.isNotEmpty() && it.archived == archived }.sortedByDescending { it.updated }
+    fun list(c: Context, archived: Boolean = false): List<Chat> = all(c).filter { it.archived == archived }
 
     fun load(c: Context, id: String): Chat? = try {
         val o = JSONObject(File(dir(c), "$id.json").readText())
@@ -41,7 +52,10 @@ object ChatStore {
 
     private fun write(c: Context, ch: Chat) {
         val a = JSONArray(); ch.msgs.forEach { a.put(JSONObject().put("me", it.me).put("x", it.text).put("t", it.t)) }
-        File(dir(c), "${ch.id}.json").writeText(JSONObject().put("title", ch.title).put("updated", ch.updated).put("m", a).put("archived", ch.archived).toString())
+        // קודם לקובץ זמני ואז החלפה — כיבוי באמצע הכתיבה לא משאיר קובץ שבור (והשיחה לא נעלמת)
+        val f = File(dir(c), "${ch.id}.json"); val tmp = File(dir(c), "${ch.id}.tmp")
+        tmp.writeText(JSONObject().put("title", ch.title).put("updated", ch.updated).put("m", a).put("archived", ch.archived).toString())
+        if (!tmp.renameTo(f)) { f.writeText(tmp.readText()); tmp.delete() }
     }
 
     // העברה לארכיון / הוצאה ממנו, בלי לשנות את זמן השיחה

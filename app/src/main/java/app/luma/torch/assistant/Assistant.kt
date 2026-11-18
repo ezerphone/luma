@@ -18,6 +18,7 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import app.luma.torch.Torch
+import app.luma.torch.RootShell
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.DayOfWeek
@@ -98,6 +99,12 @@ object Assistant {
         "parking_save", "parking_find", "joke")
     private val REPEAT = listOf("תחזור על זה", "תחזור שוב", "תגיד שוב", "מה אמרת", "תחזור על התשובה").map { IntentEngine.n(it) }
     @Volatile private var last = ""   // התשובה האחרונה ("תחזור על זה")
+    @Volatile private var lastPrivate = false   // התשובה האחרונה דרשה פתיחת נעילה (מידע מהמכשיר) — במסך נעול לא חוזרים עליה בלי קוד
+    // "תחזור על זה" / "מה אמרת" — רק כשזה כל המשפט או תחילתו ("תרשום פתק מה אמרת לי אמא" — זה פתק)
+    private fun isRepeat(said: String): Boolean {
+        val t = IntentEngine.n(said).split(' ').filter { it.isNotEmpty() && it !in IntentEngine.FILLER }.joinToString(" ")
+        return REPEAT.any { t == it || t.startsWith("$it ") }
+    }
     private val PLAY_VERBS = listOf("תנגן", "תפעיל", "תשים", "שים", "תשמיע").map { IntentEngine.n(it) }.toSet()
     private val OPEN_VERBS = listOf("תפתח", "תפתחי", "פתח", "פתחי", "לפתוח", "תיכנס", "תכנס", "כנס", "היכנס", "להיכנס", "תפעיל", "הפעל", "תריץ", "תקפיץ")
         .map { IntentEngine.n(it) }.toSet()
@@ -126,7 +133,7 @@ object Assistant {
 
     fun needsUnlock(c: Context, said: String): Boolean {
         if (pendingAnswer(said) != null) return true   // אישור ביטול תזכורת — פעולה במכשיר
-        if (REPEAT.any { IntentEngine.n(said).contains(it) }) return false
+        if (isRepeat(said)) return lastPrivate
         if (isHotwordOff(said)) return true
         if (Extras.isMath(said) && Extras.calc(said) != null) return false
         return needsUnlockInner(c, Phrases.rewrite(said))
@@ -144,10 +151,9 @@ object Assistant {
     }
 
     fun handle(c: Context, said: String): Reply {
-        val t = IntentEngine.n(said)
-        if (REPEAT.any { t.contains(it) }) return Reply(last.ifBlank { "אין עדיין מה לחזור עליו" })
+        if (isRepeat(said)) return Reply(last.ifBlank { "אין עדיין מה לחזור עליו" })
         val r = handleInner(c, said)
-        if (r.text.isNotBlank()) last = r.text
+        if (r.text.isNotBlank()) { last = r.text; lastPrivate = try { needsUnlock(c, said) } catch (_: Exception) { true } }
         return r
     }
 
@@ -161,7 +167,7 @@ object Assistant {
         if (r.label == "open_app" || (first in OPEN_VERBS && r.prob < 0.35f)) {
             val u = slots.parse("open_app", r.prob, said)
             findApp(c, u.text)?.let { (label, i) -> return Reply("פותח את $label", then = { c.startActivity(i) }) }
-            if (r.label == "open_app" && r.prob >= 0.35f) return Reply("לא מצאתי אפליקציה בשם ${u.text ?: ""}")
+            if (r.label == "open_app" && r.prob >= 0.35f) return Reply(if (u.text.isNullOrBlank()) "איזו אפליקציה לפתוח?" else "לא מצאתי אפליקציה בשם ${u.text}")
         }
         // ניגון בניסוח שעזר פחות בטוח בו ("תנגן את X", "תפעיל לי את X" כשאין אפליקציה כזו): אם הניחוש הוא שיר — מנגנים
         if (r.prob < 0.35f && (first == IntentEngine.n("תנגן") || r.label == "play_song" || (r.second == "play_song" && first in PLAY_VERBS))) {
@@ -206,7 +212,8 @@ object Assistant {
             "power_menu" -> global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_POWER_DIALOG, "פותח את תפריט הכיבוי")
             "split_screen" -> global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN, "מפצל את המסך")
             // מדיה
-            "media_pause" -> media(c, KeyEvent.KEYCODE_MEDIA_PAUSE, "עצרתי את המוזיקה")
+            "media_pause" -> if (c.getSystemService(AudioManager::class.java).isMusicActive) media(c, KeyEvent.KEYCODE_MEDIA_PAUSE, "עצרתי את המוזיקה")
+                              else Reply("לא מתנגן כלום כרגע")
             "media_play" -> media(c, KeyEvent.KEYCODE_MEDIA_PLAY, "ממשיך לנגן")
             "media_next" -> media(c, KeyEvent.KEYCODE_MEDIA_NEXT, "העברתי לשיר הבא")
             "media_prev" -> media(c, KeyEvent.KEYCODE_MEDIA_PREVIOUS, "חזרתי לשיר הקודם")
@@ -221,7 +228,7 @@ object Assistant {
             "alarm" -> alarm(c, u.time)
             "stopwatch_start" -> { prefs(c).edit().putLong("stopwatch", System.currentTimeMillis()).apply(); Reply("הסטופר התחיל") }
             "stopwatch_stop" -> stopwatch(c)
-            "date_calc", "holiday_when", "hebrew_date_when" -> whenIs(u, today, daysOnly = u.intent == "date_calc")
+            "date_calc", "holiday_when", "hebrew_date_when" -> whenIs(u, today, daysOnly = u.intent == "date_calc", said = said)
             "years_since" -> u.number?.toInt()?.let { y -> yearsSince(today.year, y) } ?: Reply("מאיזו שנה?")
             // תזכורות
             "reminder" -> reminder(c, u)
@@ -303,17 +310,25 @@ object Assistant {
     fun say(d: Duration): String {
         val m = d.toMinutes(); val s = d.seconds % 60
         val parts = mutableListOf<String>()
-        if (m >= 60) parts += if (m / 60 == 1L) "שעה" else "${m / 60} שעות"
-        if (m % 60 > 0) parts += if (m % 60 == 1L) "דקה" else "${m % 60} דקות"
-        if (s > 0) parts += "$s שניות"
+        // דקדוק: שעה / שעתיים / 3 שעות, דקה / שתי דקות, שנייה / שתי שניות
+        val h = m / 60; val mm = m % 60
+        if (h > 0) parts += when (h) { 1L -> "שעה"; 2L -> "שעתיים"; else -> "$h שעות" }
+        if (mm > 0) parts += when (mm) { 1L -> "דקה"; 2L -> "שתי דקות"; else -> "$mm דקות" }
+        if (s > 0) parts += when (s) { 1L -> "שנייה"; 2L -> "שתי שניות"; else -> "$s שניות" }
         return parts.joinToString(" ו")
     }
 
     private fun date(u: IntentEngine.Understanding): Reply {
         val d = LocalDate.now().plusDays(u.dayOffset.toLong())
-        val which = dayWord(u.dayOffset)
         val greg = "%d.%d.%d".format(d.dayOfMonth, d.monthValue, d.year)
-        return Reply("$which ${dayName(d)}, ${HebCal.format(d)}" + if (u.hebrew) "" else ", $greg")
+        val info = "${HebCal.format(d)}" + if (u.hebrew) "" else ", $greg"
+        // "היום יום שלישי, …" / "אתמול היה יום שני, …" / "ביום שישי: …"
+        return Reply(when (u.dayOffset) {
+            0, 1, 2 -> "${dayWord(u.dayOffset)} ${dayName(d)}, $info"
+            -1, -2 -> "${dayWord(u.dayOffset)} היה ${dayName(d)}, $info"
+            in 3..6 -> "${dayWord(u.dayOffset)}: $info"
+            else -> "בעוד ${u.dayOffset} ימים: ${dayName(d)}, $info"
+        })
     }
 
     private val ZONES = mapOf("ניו יורק" to "America/New_York", "ברוקלין" to "America/New_York", "מונסי" to "America/New_York", "לייקווד" to "America/New_York",
@@ -341,19 +356,77 @@ object Assistant {
     }
 
     // "מתי פסח", "כמה ימים עד חנוכה", "כמה ימים עד שבת"
-    private fun whenIs(u: IntentEngine.Understanding, today: LocalDate, daysOnly: Boolean): Reply {
+    private fun whenIs(u: IntentEngine.Understanding, today: LocalDate, daysOnly: Boolean, said: String = ""): Reply {
         val q = IntentEngine.n(u.text.orEmpty())
         val key = HebCal.HOLIDAYS.firstOrNull { q.contains(IntentEngine.n(it.first)) }?.second
         val target: LocalDate; val name: String
         when {
+            key != null && HebCal.dayOfHoliday(key, today) != null -> return holidayNow(key, HebCal.dayOfHoliday(key, today)!!)
             key != null -> { target = HebCal.nextHoliday(key, today) ?: return Reply("לא מצאתי את התאריך"); name = HebCal.HOLIDAY_NAMES[key]!! }
             q.contains(IntentEngine.n("שבת")) -> { target = today.with(TemporalAdjusters.nextOrSame(DayOfWeek.SATURDAY)); name = "שבת" }
             q.contains(IntentEngine.n("ראש חודש")) -> return roshChodesh(today)
-            else -> return Reply("לא זיהיתי את התאריך")
+            else -> { val (d, nm) = anyDate(said, today) ?: return Reply("לא זיהיתי את התאריך"); target = d; name = nm }
         }
         val days = ChronoUnit.DAYS.between(today, target)
-        val left = when (days) { 0L -> "היום"; 1L -> "מחר"; else -> "בעוד $days ימים" }
+        val left = when (days) { 0L -> "היום"; 1L -> "מחר"; 2L -> "בעוד יומיים"; else -> "בעוד $days ימים" }
         return if (daysOnly) Reply("$name $left") else Reply("$name $left — ${dayName(target)}, ${HebCal.format(target)} (${target.dayOfMonth}.${target.monthValue})")
+    }
+
+    // תאריך כלשהו במשפט: לועזי ("20 בדצמבר", "20.12", "עשרים בדצמבר 2027") או עברי ("ט״ו בשבט", "חמישה עשר בשבט", "כ׳ באדר").
+    // בלי שנה — המופע הקרוב (היום או אחריו). מחזיר את התאריך ואיך לקרוא לו בתשובה
+    private val GREG = listOf("ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר")
+    private val GREG_N = (GREG.mapIndexed { i, m -> IntentEngine.n(m) to i + 1 } + listOf(IntentEngine.n("מרס") to 3)).toMap()
+    private val HEB_N = mapOf("תשרי" to 7, "חשון" to 8, "חשוון" to 8, "מרחשוון" to 8, "מרחשון" to 8, "כסלו" to 9, "כסליו" to 9, "טבת" to 10, "שבט" to 11,
+        "אדר" to 12, "ניסן" to 1, "אייר" to 2, "סיון" to 3, "סיוון" to 3, "תמוז" to 4, "אב" to 5, "מנחם" to 5, "אלול" to 6).mapKeys { IntentEngine.n(it.key) }
+    private val GEM = mapOf('א' to 1, 'ב' to 2, 'ג' to 3, 'ד' to 4, 'ה' to 5, 'ו' to 6, 'ז' to 7, 'ח' to 8, 'ט' to 9, 'י' to 10, 'כ' to 20, 'ל' to 30)
+    private fun anyDate(said: String, today: LocalDate): Pair<LocalDate, String>? {
+        // 20.12 / 20.12.2027
+        Regex("(?<![\\d.])(\\d{1,2})\\.(\\d{1,2})(?:\\.(\\d{2,4}))?(?![\\d.])").find(said)?.let { m ->
+            val d = m.groupValues[1].toInt(); val mo = m.groupValues[2].toInt()
+            val y = m.groupValues[3].toIntOrNull()?.let { if (it < 100) 2000 + it else it }
+            greg(d, mo, y, today)?.let { return it to "$d.$mo" + (y?.let { ".$it" } ?: "") }
+        }
+        // מילים: בלי הגרשיים ("ט״ו" → "טו") כדי שיום בגימטריה יישאר מילה אחת
+        val t = IntentEngine.Tok(said.replace(Regex("[״\"׳']"), ""))
+        fun strip(w: String) = if (w.length > 2 && (w[0] == 'ב' || w[0] == 'ל')) w.substring(1) else w
+        for (i in t.norm.indices) {
+            val num = t.number(i)
+            val gem = t.orig[i].takeIf { w -> w.length in 1..2 && w.all { it in GEM } }?.sumOf { GEM[it]!! }
+            val (day, k) = when { num != null -> num; gem != null -> gem to 1; else -> continue }
+            if (day !in 1..31) continue
+            val mw = t.norm.getOrNull(i + k)?.let { strip(it) } ?: continue
+            GREG_N[mw]?.let { mo ->
+                val y = t.orig.getOrNull(i + k + 1)?.toIntOrNull()?.takeIf { it in 1900..2200 }
+                greg(day, mo, y, today)?.let { return it to "$day ב${GREG[mo - 1]}" + (y?.let { " $it" } ?: "") }
+            }
+            HEB_N[mw]?.let { m0 ->
+                if (day > 30) return null
+                val second = t.norm.getOrNull(i + k + 1)   // "אדר א" / "אדר ב"
+                val hy = HebCal.of(today).y
+                for (y in hy..hy + 1) {
+                    val m = if (m0 == 12 && HebCal.leap(y)) (if (second == IntentEngine.n("א")) 12 else 13) else m0
+                    val d = HebCal.date(HebCal.fixed(y, m, day))
+                    if (!d.isBefore(today)) return d to "${HebCal.gematria(day)} ב${HebCal.monthName(m, y)}"
+                }
+            }
+        }
+        return null
+    }
+    private fun greg(d: Int, mo: Int, y: Int?, today: LocalDate): LocalDate? = try {
+        val x = LocalDate.of(y ?: today.year, mo, d)
+        if (y == null && x.isBefore(today)) x.plusYears(1) else x
+    } catch (_: Exception) { null }
+
+    // שואלים על חג באמצע החג: "עכשיו חנוכה — היום השלישי מתוך שמונה (הערב מדליקים ארבעה נרות)"
+    private val ORDINAL = listOf("", "הראשון", "השני", "השלישי", "הרביעי", "החמישי", "השישי", "השביעי", "השמיני")
+    private val COUNT = mapOf(2 to "שניים", 7 to "שבעה", 8 to "שמונה")
+    private val CANDLES = listOf("", "", "שני", "שלושה", "ארבעה", "חמישה", "שישה", "שבעה", "שמונה")
+    private fun holidayNow(key: String, day: Int): Reply {
+        val name = HebCal.HOLIDAY_NAMES[key]!!; val len = HebCal.holidayLength(key)
+        val last = day == len
+        var t = "עכשיו $name — " + (if (last) "היום האחרון" else "היום ${ORDINAL[day]} מתוך ${COUNT[len] ?: len}")
+        if (key == "chanukah") t += if (last) "" else " (הערב מדליקים ${CANDLES[day + 1]} נרות)"
+        return Reply(t)
     }
 
     // ---------- יהדות ----------
@@ -369,7 +442,10 @@ object Assistant {
     }
 
     // "היום", "מחר", "מחרתיים"
-    fun dayWord(offset: Int) = when (offset) { 1 -> "מחר"; 2 -> "מחרתיים"; else -> "היום" }
+    fun dayWord(offset: Int): String = when (offset) {
+        0 -> "היום"; 1 -> "מחר"; 2 -> "מחרתיים"; -1 -> "אתמול"; -2 -> "שלשום"
+        else -> LocalDate.now().plusDays(offset.toLong()).let { d -> if (offset in 3..6) "ב${dayName(d)}" else "ב-${d.dayOfMonth}.${d.monthValue}" }
+    }
     // "כמה שנים עברו מאז…"
     private fun yearsSince(now: Int, y: Int): Reply {
         val n = now - y
@@ -387,7 +463,7 @@ object Assistant {
             // ט״ו בניסן (יום ראשון של פסח): הספירה מתחילה הלילה
             return if (HebCal.omerDay(today.plusDays(1)) == 1) Reply("הלילה מתחילים לספור: יום אחד לעומר.") else Reply("עכשיו לא ימי ספירת העומר")
         }
-        fun days(k: Int) = if (k == 1) "יום אחד" else "$k ימים"
+        fun days(k: Int) = when (k) { 1 -> "יום אחד"; 2 -> "יומיים"; else -> "$k ימים" }
         val w = n / 7; val d = n % 7
         val weeks = if (w == 0) "" else " שהם ${if (w == 1) "שבוע אחד" else "$w שבועות"}" + if (d > 0) " ו${days(d)}" else ""
         val tonight = if (n < 49) " הלילה סופרים ${n + 1}." else " הלילה מסתיימת הספירה."
@@ -396,7 +472,7 @@ object Assistant {
 
     private fun molad(today: LocalDate): Reply {
         val (h, d, t) = HebCal.nextMolad(today)
-        return Reply("מולד חודש ${HebCal.monthName(h.m, h.y)}: ${dayName(d)} ${d.dayOfMonth}.${d.monthValue}, בשעה ${t.first}:%02d ו-${t.third} חלקים".format(t.second))
+        return Reply("מולד חודש ${HebCal.monthName(h.m, h.y)}: ${dayName(d)} ${d.dayOfMonth}.${d.monthValue}, בשעה ${t.first}:%02d ".format(t.second) + (if (t.third == 1) "וחלק אחד" else "ו-${t.third} חלקים"))
     }
 
     // ---------- כלים ----------
@@ -413,6 +489,24 @@ object Assistant {
         val i = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(place))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (i.resolveActivity(c.packageManager) == null) return Reply("לא נמצאה אפליקציית ניווט במכשיר")
         return Reply("מחפש: $place", then = { c.startActivity(i) })
+    }
+
+    // רשימת קניות: "חלב, לחם וביצים" → שלושה פריטים. מפצלים ב-ו' רק כשהיא מחברת פריט חדש —
+    // לא במילה שמתחילה ב-ו' ("תמצית וניל", "עוגיות וופל" נשארים פריט אחד)
+    private val VAV_WORDS = setOf("וניל", "וופל", "וופלים", "ופל", "ויטמין", "ויטמינים", "וודקה", "וזלין", "ווקום", "ורד", "ורדים", "וילון",
+        "וילונות", "ווים", "וו", "וסת", "וחצי", "ורבע", "ווסט", "ויסקי", "ונציה").map { IntentEngine.n(it) }.toSet()
+    private fun shopItems(text: String): List<String> {
+        val out = mutableListOf<String>()
+        for (chunk in text.split(Regex(",| וגם "))) {
+            val cur = mutableListOf<String>()
+            for (w in chunk.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }) {
+                if (cur.isNotEmpty() && w.length > 2 && w.startsWith("ו") && IntentEngine.n(w) !in VAV_WORDS) {
+                    out += cur.joinToString(" "); cur.clear(); cur += w.substring(1)
+                } else cur += w
+            }
+            if (cur.isNotEmpty()) out += cur.joinToString(" ")
+        }
+        return out.map { it.trim() }.filter { it.isNotEmpty() }
     }
 
     // ---------- מכשיר ----------
@@ -479,7 +573,9 @@ object Assistant {
 
     private fun bluetooth(c: Context, on: Boolean): Reply {
         @Suppress("DEPRECATION", "MissingPermission")
-        val ok = try { val a = android.bluetooth.BluetoothAdapter.getDefaultAdapter(); if (on) a.enable() else a.disable() } catch (_: Exception) { false }
+        var ok = try { val a = android.bluetooth.BluetoothAdapter.getDefaultAdapter(); if (on) a.enable() else a.disable() } catch (_: Exception) { false }
+        // מאנדרואיד 13 אפליקציה לא יכולה להדליק/לכבות בלוטוס בעצמה — דרך root
+        if (!ok) ok = try { RootShell.run("svc bluetooth " + if (on) "enable" else "disable").first == 0 } catch (_: Exception) { false }
         return if (ok) Reply(if (on) "הדלקתי את הבלוטוס" else "כיביתי את הבלוטוס") else start(c, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), "פותח את הגדרות הבלוטוס")
     }
 
@@ -507,11 +603,15 @@ object Assistant {
         appendSecure(c, "enabled_notification_listeners", cn.flattenToString())
         return try {
             val sessions = c.getSystemService(android.media.session.MediaSessionManager::class.java).getActiveSessions(cn)
-            val playing = sessions.firstOrNull { it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING } ?: sessions.firstOrNull()
-            val md = playing?.metadata ?: return Reply("כרגע לא מתנגן כלום")
-            val title = md.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
-            val artist = md.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
-            Reply("מתנגן: $title" + if (artist.isNotBlank()) " — $artist" else "")
+            val playing = sessions.firstOrNull { it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING }
+            val paused = sessions.firstOrNull { it.playbackState?.state == android.media.session.PlaybackState.STATE_PAUSED }
+            val cur = playing ?: paused ?: return Reply("לא מתנגן כלום")
+            val md = cur.metadata
+            val title = md?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
+            val artist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+            val what = if (playing != null) "מתנגן" else "מושהה"
+            if (title.isBlank()) return Reply(if (playing != null) "מתנגן משהו, בלי שם" else "לא מתנגן כלום")
+            Reply("$what: $title" + if (artist.isNotBlank()) " — $artist" else "")
         } catch (_: SecurityException) { Reply("צריך לאשר גישה להתראות לעזרים") }
     }
 
@@ -536,7 +636,8 @@ object Assistant {
                 if (s > bestScore) { bestScore = s; bestId = cur.getLong(0); bestName = cur.getString(1) ?: "" }
             }
         }
-        if (bestId < 0 || bestScore < (if (qt.isNotEmpty()) 20 else 12)) return Reply("לא מצאתי במכשיר את " + listOfNotNull(title, artist?.let { "של $it" }).joinToString(" "))
+        if (bestId < 0 || bestScore < (if (qt.isNotEmpty()) 20 else 12))
+            return Reply(if (qt.isEmpty()) "לא מצאתי במכשיר שירים של $artist" else "לא מצאתי במכשיר את " + listOfNotNull(title, artist?.let { "של $it" }).joinToString(" "))
         val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, bestId)
         val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "audio/*").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         if (i.resolveActivity(c.packageManager) == null) return Reply("לא נמצאה אפליקציה שמנגנת מוזיקה")
@@ -599,6 +700,10 @@ object Assistant {
 
     private fun alarm(c: Context, t: LocalDateTime?): Reply {
         if (t == null) return Reply("לאיזו שעה לכוון?")
+        // אפליקציית השעון מקבלת רק שעה (בלי תאריך) ומכוונת לפעם הקרובה שלה — ליום רחוק יותר אומרים את האמת ומציעים תזכורת
+        val now = LocalDateTime.now()
+        val next = now.toLocalDate().atTime(t.hour, t.minute).let { if (it.isAfter(now)) it else it.plusDays(1) }
+        if (t.isAfter(next)) return Reply("אפשר לכוון שעון מעורר רק ל-24 השעות הקרובות. אפשר לבקש תזכורת במקום: \"תזכיר לי ${whenText(t)}\"")
         return try {
             c.startActivity(Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, t.hour).putExtra(AlarmClock.EXTRA_MINUTES, t.minute)
                 .putExtra(AlarmClock.EXTRA_SKIP_UI, true).putExtra(AlarmClock.EXTRA_MESSAGE, NAME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -766,7 +871,7 @@ object Assistant {
         if (text.isNullOrBlank()) return Reply("מה לרשום?")
         val a = list(c, name)
         // ברשימת קניות: "חלב ולחם" → שני פריטים
-        val items = if (name == "shop") text.split(Regex(" ו(?=\\S)|,| וגם ")).map { it.trim() }.filter { it.isNotEmpty() } else listOf(text)
+        val items = if (name == "shop") shopItems(text) else listOf(text)
         items.forEach { a.put(it) }
         save(c, name, a)
         return Reply(ok + items.joinToString(", "))

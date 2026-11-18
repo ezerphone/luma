@@ -15,6 +15,7 @@ class Listen(c: Context, private val cb: Callback) : SpeechEngine.Observer {
         fun onNothing()
         fun onLoading() {}   // מודל הזיהוי עוד נטען
         fun onUnavailable() {}   // מודל הזיהוי לא נטען (שגיאה)
+        fun onError(message: String) { onNothing() }   // "המיקרופון תפוס כרגע" / "הזיהוי נכשל, נסה שוב"
     }
 
     private val engine = SpeechEngine.get(c)
@@ -57,7 +58,10 @@ class Listen(c: Context, private val cb: Callback) : SpeechEngine.Observer {
                 active = false; engine.remove(this@Listen); releaseOnce()
                 if (last.isNotBlank()) cb.onFinal(last) else cb.onNothing()
             }
-            override fun onError(message: String) { active = false; engine.remove(this@Listen); releaseOnce(); cb.onNothing() }
+            override fun onError(message: String) {
+                h.removeCallbacks(silence); h.removeCallbacks(nothing)
+                active = false; engine.remove(this@Listen); releaseOnce(); cb.onError(message)
+            }
         })
         if (ok) { active = true; cb.onListening(); h.postDelayed(nothing, 12000) }
     }

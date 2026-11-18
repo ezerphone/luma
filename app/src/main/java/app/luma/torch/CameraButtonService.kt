@@ -49,6 +49,8 @@ class CameraButtonService : AccessibilityService() {
         Torch.init(this)
         instance = this
         PushToTalk.indicator = { on -> h.post { if (on) edgeMic.show() else edgeMic.hide() } }
+        // כדי לדעת אם המקלדת מוצגת כרגע (חלון המקלדת ברשימת החלונות)
+        try { serviceInfo = serviceInfo.apply { flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS } } catch (_: Exception) {}
         registerMediaKeyListener()
     }
 
@@ -102,7 +104,11 @@ class CameraButtonService : AccessibilityService() {
         wake.acquire(3000) // שהמעבד לא יירדם באמצע זיהוי לחיצה ארוכה/כפולה
         val down = e.action == KeyEvent.ACTION_DOWN
         if (down) { if (e.repeatCount > 0) return true; screenOffPress = true }
-        else if (!screenOffPress) return true
+        else if (!screenOffPress) {
+            // הלחיצה התחילה כשהמסך דלק והמסך כבה לפני העזיבה: עזיבה של הכתבה ("החזקה") — עוצרים, שההכתבה לא תיתקע
+            if (dictKey) camera(e)
+            return true
+        }
         else screenOffPress = false
         fromSystem = true
         try { camera(e) } finally { fromSystem = false }
@@ -184,6 +190,8 @@ class CameraButtonService : AccessibilityService() {
     // ---------- הכתבה מכפתור המצלמה ----------
     private fun dictationMode(): Boolean {
         if (!Torch.dictInText || !ModelLocator.isInstalled() || fromSystem) return false
+        // המשתמש כיבה את המקלדת הקולית: לא מדליקים אותה בשקט — הכפתור עושה את הפעולות הרגילות
+        if (VoiceIme.userOff(this) && !VoiceIme.isEnabled(this)) return false
         // על מסך הנעילה אין הכתבה: הכפתור עושה את הפעולות הרגילות
         if (getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true) return false
         if (PushToTalk.active) return true // באמצע הכתבה: הלחיצה הבאה עוצרת אותה
@@ -203,18 +211,35 @@ class CameraButtonService : AccessibilityService() {
         return try { Settings.Secure.putString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, id) } catch (_: Exception) { false }
     }
 
+    // המקלדת מוצגת עכשיו? (אם אי אפשר לדעת — מניחים שכן, כמו קודם)
+    private fun imeShown(): Boolean = try {
+        windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+    } catch (_: Exception) { true }
+
+    // השדה בפוקוס אבל המקלדת הוסתרה ("חזור"): נגיעה בשדה מציגה אותה שוב
+    private fun showKeyboard() {
+        try { findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) } catch (_: Exception) {}
+        // אם המקלדת בכל זאת לא עלתה ולא התחילה להקשיב — לא משאירים "מקשיב" על המסך
+        h.postDelayed({
+            if (PushToTalk.active && PushToTalk.keyboard?.pttListening() != true && !imeShown()) PushToTalk.done()
+        }, 4000)
+    }
+
     private fun startDictation() {
         val me = VoiceIme.id(this)
         val prev = currentIme()
+        val shown = imeShown()
         if (prev?.substringBefore(';') == me) {
-            // המקלדת הקולית כבר פתוחה: רק מתחילים להקשיב, ובסיום לא מחליפים מקלדת
+            // המקלדת הקולית כבר פתוחה: רק מתחילים להקשיב, ובסיום לא מחליפים מקלדת.
+            // אם היא מוסתרת — מציגים אותה, והיא מתחילה להקשיב בעצמה כשהיא עולה (onStartInputView)
             PushToTalk.begin(null)
-            PushToTalk.keyboard?.pttStart()
+            if (shown) PushToTalk.keyboard?.pttStart() else showKeyboard()
             return
         }
         if (!VoiceIme.enableNow(this)) { toast("המקלדת הקולית לא מופעלת"); return }
         PushToTalk.begin { switchIme(prev) }
-        if (!switchIme(me)) { PushToTalk.done(); toast("לא ניתן לעבור למקלדת הקולית") }
+        if (!switchIme(me)) { PushToTalk.done(); toast("לא ניתן לעבור למקלדת הקולית"); return }
+        if (!shown) showKeyboard()
         // מכאן המקלדת הקולית עולה ומתחילה להקשיב בעצמה (onStartInputView)
     }
 

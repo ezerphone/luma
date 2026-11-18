@@ -109,7 +109,8 @@ class CameraButtonActivity : BaseActivity() {
         sw.isEnabled = installed
         sw.setOnCheckedChangeListener { _, c ->
             Torch.dictInText = c
-            if (c) VoiceIme.enableNow(this) // המקלדת הקולית חייבת להיות ברשימת המקלדות
+            // המקלדת הקולית חייבת להיות ברשימת המקלדות; אם המשתמש כיבה אותה — לא מדליקים בשקט, אומרים לו
+            if (c && !VoiceIme.enableNow(this)) Toast.makeText(this, "כדי להכתיב צריך להפעיל את המקלדת הקולית במסך ההקלדה הקולית", Toast.LENGTH_LONG).show()
             paint()
         }
         paint()
